@@ -117,11 +117,12 @@ for incoming queue limitations.
 
 ## Channel messages
 
-Select a channel in **Chats** to send a broadcast or browse its cached
-messages. The radio adds its sender name and `: ` before the message, so the
-available text is 160 UTF-8 bytes minus the encoded name and separator. The
-composer uses the name reported at connection; reconnect if it is changed
-elsewhere. It shows the limit when connected; NUL and invalid text are
+Select a channel in **Chats** or **Channels** to send a broadcast or browse its
+cached messages. Both sections use the same timeline, drafts, read markers,
+reactions, and send history. The radio adds its sender name and `: ` before the
+message, so the available text is 160 UTF-8 bytes minus the encoded name and
+separator. The composer uses the name reported at connection; reconnect if it
+is changed elsewhere. It shows the limit when connected; NUL and invalid text are
 rejected. The radio's slot name is checked again before sending, but a
 different channel with the same name cannot be distinguished. A disconnected
 send is not queued.
@@ -313,6 +314,8 @@ Stopping a ping stops waiting for a reply. The app never retries automatically.
 ## Channels
 
 Browse and search synced channel names online or from a selected cached radio.
+Selecting a channel opens its conversation alongside the compact channel list
+on desktop; narrow windows switch between the list and conversation.
 Right-click a channel or use its **...** actions button for **Settings**,
 **Rename**, **Share link or QR code**, **Sender names**, and **Delete channel**.
 The actions button also opens with Shift+F10 or Arrow Down; use arrow keys to

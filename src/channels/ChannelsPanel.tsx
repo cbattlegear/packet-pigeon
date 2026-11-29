@@ -10,6 +10,8 @@ import type { ChannelScope } from '../radio/channel-scope.ts'
 import { observedChannelSenders } from './senders.ts'
 import { ShareCode } from '../sharing/ShareDialogs.tsx'
 import { formatMeshCoreShare } from '../sharing/meshcoreLinks.ts'
+import { ChannelConversation } from '../chats/ChatPanel.tsx'
+import type { ChannelConversationProps } from '../chats/ChatPanel.tsx'
 import './channels.css'
 
 const retentionChoices = [
@@ -27,13 +29,15 @@ type Props = {
   cacheSaving: boolean
   messageSyncing: boolean
   onBlockedSendersChanged: (key: RadioKey) => void
+  active?: boolean
   onImport?: () => void
+  conversation?: Omit<ChannelConversationProps, 'radioKey' | 'channel' | 'active'>
   radioNavigation?: { key: RadioKey; sequence: number } | null
   onRadioNavigationHandled?: () => void
 }
 
 export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSyncing, onBlockedSendersChanged, onImport,
-  radioNavigation, onRadioNavigationHandled }: Props) {
+  active = true, conversation, radioNavigation, onRadioNavigationHandled }: Props) {
   const live = snapshot.phase === 'ready' ? snapshot.device : null
   const liveKey = live ? radioKeyFromPublicKey(live.publicKey) : null
   const [choice, setChoice] = useState('')
@@ -48,6 +52,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
   const [sort, setSort] = useState('slot')
   const [kind, setKind] = useState<'private' | 'join' | 'public' | 'hashtag'>('private')
   const [menu, setMenu] = useState<number | null>(null)
+  const [selectedChannelIndex, setSelectedChannelIndex] = useState<number | null>(null)
   const [editor, setEditor] = useState<{
     key: string; channel?: StoredChannel; mode: 'settings' | 'rename' | 'senders' | 'blocked' | 'create'
     returnFocus: HTMLElement | null
@@ -63,6 +68,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
     setEditor(null)
     setSecret('')
     setStatus('')
+    setSelectedChannelIndex(null)
   }
 
   function closeMenu(restore = true) {
@@ -130,11 +136,12 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
     }
     void load()
     return () => { active = false }
-  }, [key, cacheSaving, messageSyncing, snapshot.channels])
+  }, [key, cacheSaving, messageSyncing, snapshot.channels, conversation?.status.data])
 
   const cacheLoaded = Boolean(key) && cached?.key === key
   const cachedData = cacheLoaded ? cached.data : null
   const channels = live ? snapshot.channels : cachedData?.channels ?? []
+  const selectedChannel = channels.find((channel) => channel.index === selectedChannelIndex) ?? null
   const currentEditor = editor?.key === key && (!editor.channel || channels.some((channel) =>
     channel.index === editor.channel?.index && channel.name === editor.channel.name)) ? editor : null
   const validRetention = cachedData?.channelRetention === undefined
@@ -321,8 +328,10 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
     } finally { setBusy(false) }
   }
 
-  return <div className="channel-workspace">
+  return <div className={`channel-workspace${selectedChannel && conversation ? ' channel-workspace--detail' : ''}`}
+    data-detail-open={Boolean(selectedChannel && conversation)}>
     {share && liveKey === share.key && <ShareCode link={share.link} privateChannel close={() => setShare(null)} />}
+    <aside className="channel-browser" aria-label="Channel list">
     <div className="channel-toolbar">
     {live ? <p className="channel-meta">{live.name || 'Connected radio'} · {channels.length}/{live.capabilities.maxChannels} slots</p>
       : <label>Cached radio <select value={choice} onChange={(event) => {
@@ -364,7 +373,6 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
         const retention = retentionSettings.find((entry) => entry.index === channel.index)
         const scope = scopeSettings.find((entry) => entry.index === channel.index)
         const paused = retention && (retention.paused || retention.channelName !== channel.name)
-        const retentionValue = paused ? 'paused' : retention?.days != null ? String(retention.days) : 'forever'
         const channelCached = cachedData?.channels.some((entry) => entry.index === channel.index && entry.name === channel.name)
         const notification = cachedData?.channelNotifications?.find((entry) => entry.index === channel.index)
         const notificationPaused = notification && (notification.paused || notification.channelName !== channel.name)
@@ -374,19 +382,22 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
           setMenu(channel.index)
         }
         const scopePaused = scope && (scope.paused || scope.channelName !== channel.name)
-        return <li className="channel-row" key={channel.index} onContextMenu={(event) => {
+        return <li className="channel-row" key={channel.index} data-selected={selectedChannelIndex === channel.index}
+          onContextMenu={(event) => {
           if (currentEditor) return
           event.preventDefault(); openMenu()
         }}>
-          <span className="channel-slot" aria-label={`Slot ${channel.index}`}>{channel.index}</span>
-          <div className="channel-identity"><strong>{channel.name}</strong>
-            <span className="channel-meta">{!cacheLoaded ? 'Loading settings…'
-              : paused || scopePaused || notificationPaused ? 'Settings paused'
-              : `${notification?.mode === 'muted' ? 'Muted' : notification?.mode === 'mentions' ? 'Mentions only' : 'All alerts'} · ${!validScopes ? 'Scope unavailable' : scope?.scope.mode === 'region' ? scope.scope.name : scope?.scope.mode === 'unscoped' ? 'Unscoped' : 'Radio default'}`}
+          <button className="channel-open" type="button" aria-label={`Open ${channel.name} conversation`}
+            aria-current={selectedChannelIndex === channel.index ? 'page' : undefined}
+            onClick={() => setSelectedChannelIndex(channel.index)}>
+            <span className="channel-slot" aria-label={`Slot ${channel.index}`}>{channel.index}</span>
+            <span className="channel-identity"><strong>{channel.name}</strong>
+              <span className="channel-meta">{!cacheLoaded ? 'Loading settings…'
+                : paused || scopePaused || notificationPaused ? 'Settings paused'
+                : `${notification?.mode === 'muted' ? 'Muted' : notification?.mode === 'mentions' ? 'Mentions only' : 'All alerts'} · ${!validScopes ? 'Scope unavailable' : scope?.scope.mode === 'region' ? scope.scope.name : scope?.scope.mode === 'unscoped' ? 'Unscoped' : 'Radio default'}` }
+              </span>
             </span>
-          </div>
-          <span className="channel-row-retention channel-meta">{!cacheLoaded ? 'Loading settings…' : !validRetention ? 'Retention unavailable'
-            : paused ? 'Retention paused' : `${retentionChoices.find((option) => option.value === retentionValue)?.label ?? 'Forever'} retention`}</span>
+          </button>
           <button id={`channel-actions-${channel.index}`} className="channel-actions-button" type="button"
             aria-label={`Actions for ${channel.name}`} aria-haspopup="menu" aria-expanded={menu === channel.index}
             onClick={() => menu === channel.index ? closeMenu() : openMenu()}
@@ -431,7 +442,8 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
           {currentEditor.mode === 'settings' && <>
           <span className="channel-meta">Saved in this browser</span>
           <label className="channel-retention">Message retention
-            <select aria-label={`Message retention for ${channel.name}`} value={retentionValue}
+            <select aria-label={`Message retention for ${channel.name}`}
+              value={paused ? 'paused' : retention?.days != null ? String(retention.days) : 'forever'}
               disabled={!channelCached || !validRetention || busy} onChange={(event) => void setRetention(channel, event.currentTarget.value)}>
               {paused && <option value="paused" disabled>Paused: slot name changed</option>}
               {retentionChoices.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
@@ -514,6 +526,16 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
       <button type="submit" disabled={!live || busy}>Save channel</button>
     </form>
     </ChannelDialog>}
+    </aside>
+    <div className="channel-detail">
+      {selectedChannel && conversation ? <>
+        <button className="channel-back" type="button" onClick={() => setSelectedChannelIndex(null)}>All channels</button>
+        <ChannelConversation {...conversation} active={active} radioKey={radioKeyFromPublicKey(key)} channel={selectedChannel} />
+      </> : <div className="state-message">
+        <h2>Select a channel</h2>
+        <p>Choose a channel to read its saved conversation and send a message.</p>
+      </div>}
+    </div>
   </div>
 }
 

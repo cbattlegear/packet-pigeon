@@ -214,16 +214,17 @@ export class DirectMessages {
     return [...ids]
   }
 
-  private setVisitDraft(name: string, text: string) {
-    const previous = this.draftEditsThisVisit.get(name) ?? this.pendingDrafts.get(name)?.text ?? ''
+  private setVisitDraft(key: RadioKey, conversationId: string, text: string) {
+    const name = `${key}:${conversationId}`
+    const previous = this.draft(key, conversationId)
     this.draftEditsThisVisit.set(name, text)
-    if (Boolean(previous) !== Boolean(text)) this.update({})
+    if (previous !== text) this.update({})
   }
 
   readonly saveDraft = (key: RadioKey, conversationId: string, text: string, persist = true) => {
     const name = `${key}:${conversationId}`
     if (!persist) {
-      this.setVisitDraft(name, text)
+      this.setVisitDraft(key, conversationId, text)
       return Promise.resolve()
     }
     this.draftEditsThisVisit.delete(name)
@@ -395,7 +396,7 @@ export class DirectMessages {
       }, false)
       if (!result.message?.outgoing) throw new Error('The outgoing message could not be saved.')
       const draftKey = `${key}:${conversationId}`
-      if (this.draftEditsThisVisit.get(draftKey) === text) this.setVisitDraft(draftKey, '')
+      if (this.draftEditsThisVisit.get(draftKey) === text) this.setVisitDraft(key, conversationId, '')
       void this.run(active, result.message)
       return true
     } catch (error) {
@@ -425,7 +426,7 @@ export class DirectMessages {
       }, false)
       if (!result.message?.channelOutgoing) throw new Error('The outgoing channel message could not be saved.')
       const draftKey = `${key}:${conversationId}`
-      if (!resend && this.draftEditsThisVisit.get(draftKey) === text) this.setVisitDraft(draftKey, '')
+      if (!resend && this.draftEditsThisVisit.get(draftKey) === text) this.setVisitDraft(key, conversationId, '')
       void this.runChannel(active, index, result.message)
       return true
     } catch (error) {

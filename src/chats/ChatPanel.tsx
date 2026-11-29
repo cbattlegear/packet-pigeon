@@ -230,8 +230,8 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
   }, [active, live, cacheSaving, messageStatus.syncing])
 
   useEffect(() => {
-    if (radioKey) void direct.load(radioKey)
-  }, [radioKey, direct, cacheSaving, messageStatus.syncing])
+    if (active && radioKey) void direct.load(radioKey)
+  }, [active, radioKey, direct, cacheSaving, messageStatus.syncing])
 
   return (
     <div className="chats-layout chat-workspace">
@@ -329,6 +329,102 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
       )}
     </div>
   )
+}
+
+export type ChannelConversationProps = Omit<Props, 'navigationRequest'> & {
+  radioKey: RadioKey
+  channel: StoredChannel
+}
+
+export function ChannelConversation({ snapshot, messageSync, messageStatus, direct, status, cacheSaving,
+  nodeSession, active, preferences, locale, readChannelKey, observationSource, pathNodes, mapPathNodes = [],
+  onPathMap, mapPosition, radioKey, channel, onActiveConversation }: ChannelConversationProps) {
+  const live = (snapshot.phase === 'ready' || snapshot.phase === 'syncing') && snapshot.device
+    ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
+  const data = status.key === radioKey ? status.data : null
+  const cacheLoad = status.key === radioKey ? status.cacheLoad : null
+  const canSync = snapshot.phase === 'ready' && live === radioKey
+  const formatTime = useMemo(() => clockFormatter(locale, preferences.clock).format, [locale, preferences.clock])
+  const formatClock = useMemo(() => clockFormatter(locale, preferences.clock, false).format, [locale, preferences.clock])
+  const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format, [locale])
+  const read = useMemo(() => new Set(data?.readMessages), [data?.readMessages])
+  const conversationData = useMemo(() => data ? {
+    ...data,
+    channels: [...data.channels.filter((entry) => entry.index !== channel.index), channel],
+  } : null, [data, channel])
+  const selected = useMemo(() => conversationData
+    ? conversations(conversationData, direct.inMemoryDraftIds(radioKey)).find((item) =>
+      item.id === `channel:${channel.index}`)
+    : undefined, [conversationData, direct, radioKey, channel.index])
+  const regionNames: NamedRegion[] | null = conversationData?.channelScopes !== undefined
+    && !validChannelScopeSettings(conversationData.channelScopes)
+    ? null : [
+      ...(conversationData?.channelScopes ?? []).flatMap((setting) =>
+        !setting.paused && setting.scope.mode === 'region' ? [setting.scope] : []),
+      ...(conversationData?.regionTransportKeys ?? []).map(({ name, key }) => ({ mode: 'region' as const, name, key })),
+    ]
+  const ownContact = snapshot.device && live === radioKey
+    ? contactShareLink(snapshot.device.name, snapshot.device.publicKey, snapshot.device.type) : null
+  const syncControl = <button className="chat-sync" type="button" onClick={() => void messageSync.sync()}
+    title="Messages sync automatically while connected. Select to recheck."
+    disabled={messageStatus.syncing || (!canSync && !messageStatus.pending)}>
+    {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
+      ? canSync ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
+  </button>
+
+  useEffect(() => {
+    if (active) void direct.load(radioKey)
+  }, [active, direct, radioKey, cacheSaving, messageStatus.syncing])
+
+  useLayoutEffect(() => {
+    onActiveConversation?.(active ? radioKey : null, active ? selected?.id ?? null : null)
+    return () => onActiveConversation?.(null, null)
+  }, [active, onActiveConversation, radioKey, selected?.id])
+
+  if (!conversationData) {
+    const loading = cacheLoad?.state === 'loading' || cacheLoad?.state === 'idle' || cacheLoad === null
+    return <div className="channel-conversation chat-workspace">
+      <section className="conversation-pane" aria-label={`Conversation with ${channel.name}`}>
+        <div className="state-message" role={loading ? 'status' : 'alert'}>
+          <h2>{loading ? 'Loading conversation' : cacheLoad?.state === 'error' ? 'Could not load conversation' : 'No cached conversation'}</h2>
+          <p>{cacheLoad?.state === 'error' ? cacheLoad.message : 'Cached messages will appear here.'}</p>
+          {cacheLoad?.state === 'error' && <button type="button" onClick={() => void direct.load(radioKey)}>Retry loading conversation</button>}
+        </div>
+      </section>
+    </div>
+  }
+
+  return <div className="channel-conversation chat-workspace">
+    <div className="chat-pane-container">
+      {cacheLoad?.state === 'error' && <div className="chat-cache-error" role="alert">
+        <p>Could not refresh the conversation: {cacheLoad.message} Showing previously loaded messages.</p>
+        <button type="button" onClick={() => void direct.load(radioKey)}>Retry loading conversation</button>
+      </div>}
+      {conversationData.reactionError && <p className="chat-cache-error" role="alert">{conversationData.reactionError}</p>}
+      {!reactionEmojiSupport && <p className="chat-cache-error" role="alert">
+        This browser cannot segment emoji. Channel reaction recognition and sending are unavailable; wire text is preserved.
+      </p>}
+      <ConversationPane radioKey={radioKey} data={conversationData} selected={selected} direct={direct} status={status}
+        syncControl={syncControl}
+        senderName={snapshot.phase === 'ready' && snapshot.device?.publicKey === radioKey ? snapshot.device.name : null}
+        display={{
+          active, preferences, read, formatTime, formatClock, formatDate, mapPosition, ownContact,
+          nodeSession, nodeReady: canSync,
+          nodeBusy: cacheSaving || messageStatus.syncing || messageStatus.pending || status.activeId !== null,
+          contacts: conversationData.contacts,
+          channels: live === radioKey ? snapshot.channels : conversationData.channels,
+          readChannelKey: canSync && readChannelKey ? (entry) => readChannelKey(radioKey, entry) : undefined,
+          observationSource, canObserve: Boolean(live === radioKey && canSync && framedTransport(snapshot.transport)),
+          regionNames,
+          pathNodes: live === radioKey && pathNodes ? pathNodes : [
+            ...conversationData.contacts.map(({ publicKey, name, details }) =>
+              ({ publicKey, name, position: contactPosition(details) })),
+            ...mapPathNodes,
+          ],
+          onPathMap,
+        }} />
+    </div>
+  </div>
 }
 
 type WorkspaceProps = {
@@ -452,7 +548,7 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
     observationSource, canObserve, regionNames, onPathMap, nodeSession, nodeReady, nodeBusy } = display
   const room = conversation.node?.type === 'room' ? conversation.node : undefined
   const roomCanPost = !room || canPostToRoom(nodeSession.getRemoteNodeAccess(radioKey, room.publicKey))
-  const [draft, setDraft] = useState(() => direct.draft(radioKey, conversation.id))
+  const draft = direct.draft(radioKey, conversation.id)
   const [actionError, setActionError] = useState('')
   const [savingNotification, setSavingNotification] = useState(false)
   const [readError, setReadError] = useState('')
@@ -497,6 +593,9 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   const detailMessage = detailId && conversation.messages.find((message) => message.id === detailId)
   const bytes = new TextEncoder().encode(draft).length
   const isChannel = conversation.id.startsWith('channel:')
+  const draftId = active ? 'chat-draft' : `chat-draft-${radioKey}-${conversation.id}`
+  const byteCountId = `${draftId}-byte-count`
+  const draftErrorId = `${draftId}-error`
   const mentionNames = useMemo(() => conversation.channel
     ? channelMentionNames(contacts, conversation.messages, conversation.channel.index) : [],
   [contacts, conversation.channel, conversation.messages])
@@ -607,12 +706,10 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
     const text = draft
     setActionError('')
     try {
-      const sent = conversation.channel
-        ? await direct.sendChannel(radioKey, conversation.channel.index, conversation.channel.name, text, preferences.saveDrafts)
-        : conversation.recipient
-          ? await direct.send(radioKey, conversation.recipient, text, options, preferences.saveDrafts) : false
-      if (sent) {
-        setDraft((current) => current === text ? '' : current)
+      if (conversation.channel) {
+        await direct.sendChannel(radioKey, conversation.channel.index, conversation.channel.name, text, preferences.saveDrafts)
+      } else if (conversation.recipient) {
+        await direct.send(radioKey, conversation.recipient, text, options, preferences.saveDrafts)
       }
     } catch (error) {
       setActionError(errorText(error))
@@ -713,7 +810,6 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   }
 
   function updateDraft(text: string) {
-    setDraft(text)
     void direct.saveDraft(radioKey, conversation.id, text, preferences.saveDrafts).catch(() => {})
   }
 
@@ -911,9 +1007,9 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
                 </div> : <p>No names available. Type <code>@[name]</code> to mention someone.</p>}
               </div>
             </details>}
-            <textarea id="chat-draft" ref={composer} rows={1} value={draft} aria-label="Message"
+            <textarea id={draftId} ref={composer} rows={1} value={draft} aria-label="Message"
               placeholder={`Message ${conversation.title}`}
-              aria-describedby={draft ? 'chat-byte-count chat-draft-error' : 'chat-draft-error'}
+              aria-describedby={draft ? `${byteCountId} ${draftErrorId}` : draftErrorId}
               onChange={(event) => updateDraft(event.currentTarget.value)} onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !event.repeat) {
                   event.preventDefault()
@@ -922,7 +1018,7 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
                   }
                 }
               }} />
-            {draft && <span className="chat-byte-count" id="chat-byte-count"
+            {draft && <span className="chat-byte-count" id={byteCountId}
               title={limit === null ? 'Connect to check the message limit' : 'UTF-8 bytes'}>
               {limit === null ? bytes : `${bytes}/${limit}`}<span className="chat-sr-only"> UTF-8 bytes</span>
             </span>}
@@ -930,7 +1026,7 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
               disabled={!roomCanPost || !draft || Boolean(invalid) || status.activeId !== null
                 || !(conversation.recipient || conversation.channel)}>{room ? 'Post' : 'Send'}</button>
           </div>
-          <p id="chat-draft-error" className="chat-action-error">{invalid || (room && !roomCanPost ? 'Posting access required.'
+          <p id={draftErrorId} className="chat-action-error">{invalid || (room && !roomCanPost ? 'Posting access required.'
             : !conversation.recipient && !conversation.channel ? 'Sending unavailable.' : '')}</p>
         </form>
       )}
