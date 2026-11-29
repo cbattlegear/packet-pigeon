@@ -263,19 +263,37 @@ test('exposes nonempty visit drafts per radio and notifies when their membership
   assert.deepEqual(direct.inMemoryDraftIds(key), [conversation])
   assert.equal(changes, 1)
   await direct.saveDraft(key, conversation, 'Private edit', false)
-  assert.equal(changes, 1)
+  assert.equal(changes, 2)
   await direct.saveDraft(key, 'channel:3', 'Channel draft', false)
   await direct.saveDraft(otherKey, 'channel:3', 'Other radio', false)
   assert.deepEqual(direct.inMemoryDraftIds(key), [conversation, 'channel:3'])
   assert.deepEqual(direct.inMemoryDraftIds(otherKey), ['channel:3'])
   await direct.saveDraft(key, conversation, '', false)
   assert.deepEqual(direct.inMemoryDraftIds(key), ['channel:3'])
-  assert.equal(changes, 4)
+  assert.equal(changes, 5)
   unsubscribe()
   const storage = await openStorage()
   assert.equal(await storage.read(key), null)
   assert.equal(await storage.read(otherKey), null)
   storage.close()
+})
+
+test('clearing a persisted draft as the first visit edit notifies controlled consumers', async () => {
+  const { direct, openStorage } = await fixture()
+  const conversation = `direct:${recipient}`
+  await direct.saveDraft(key, conversation, 'Previously saved')
+  await direct.load(key)
+  let changes = 0
+  const unsubscribe = direct.subscribe(() => { changes++ })
+
+  await direct.saveDraft(key, conversation, '', false)
+
+  assert.equal(direct.draft(key, conversation), '')
+  assert.equal(changes, 1)
+  unsubscribe()
+  const storage = await openStorage()
+  try { assert.equal((await storage.read(key)).drafts[0].text, 'Previously saved') }
+  finally { storage.close() }
 })
 
 test('a 158-byte message remains intact across all direct and flood attempts', async () => {

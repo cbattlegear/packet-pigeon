@@ -173,6 +173,7 @@ test('channel conversation shares messages, drafts, sending, receiving and react
     try {
       await storage.update(key, {
         channels: [channel], messages: [receipt], preferences: { selectedConversationId: 'channel:1' },
+        draft: { conversationId: 'channel:1', text: 'Saved draft' },
       })
     } finally { storage.close() }
 
@@ -215,7 +216,8 @@ test('channel conversation shares messages, drafts, sending, receiving and react
       }, [])
       const shared = {
         snapshot, messageSync: { sync: async () => {} }, messageStatus: { syncing: false, pending: false },
-        direct, status, cacheSaving: false, nodeSession: source, preferences: defaultPreferences, locale: 'en',
+        direct, status, cacheSaving: false, nodeSession: source,
+        preferences: { ...defaultPreferences, saveDrafts: false }, locale: 'en',
       }
       return React.createElement(React.Fragment, null,
         React.createElement('nav', { 'aria-label': 'Fixture navigation' },
@@ -241,6 +243,9 @@ test('channel conversation shares messages, drafts, sending, receiving and react
   await open().click()
   let conversation = page.getByRole('region', { name: 'Conversation with Public' })
   await conversation.getByText('Hello', { exact: true }).waitFor()
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Saved draft')
+  await conversation.getByLabel('Message', { exact: true }).fill('')
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), '')
   await conversation.getByLabel('Message', { exact: true }).fill('Draft from Channels')
   await page.waitForFunction(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
