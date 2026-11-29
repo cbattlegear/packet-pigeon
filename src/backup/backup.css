@@ -3,6 +3,15 @@
   font-weight: 600;
 }
 
+.preferences.backup-panel { row-gap: 8px; }
+
+.backup-panel > details {
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.backup-panel > details:last-of-type { border-bottom: 1px solid var(--border); }
+
 .backup-panel fieldset {
   margin-top: 10px;
 }
@@ -25,8 +34,9 @@
   min-width: 0;
   max-width: 100%;
   padding: 7px 9px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  min-height: 38px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: inherit;
   font: inherit;
