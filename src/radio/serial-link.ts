@@ -24,6 +24,7 @@ export class SerialLink {
   private readonly timeoutMs: number
   private readonly transport: CompanionTransport
   private pending?: PendingCommand
+  private readonly ignoredResponseCodes = new Set<number>()
   private stopped = false
   private closing?: Promise<void>
 
@@ -75,6 +76,7 @@ export class SerialLink {
         }
         for (const frame of decoder ? decoder.read(value) : value.length ? [value] : []) {
           if (this.stopped) return
+          if (this.ignoredResponseCodes.has(frame[0])) continue
           if (frame[0] >= 0x80) {
             const pending = this.pending
             if (pending?.matchesPush?.(frame)) pending.receive(frame)
@@ -146,6 +148,68 @@ export class SerialLink {
       }, (error) => {
         this.fail(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
       })
+    })
+  }
+
+  probe<T>(
+    command: Uint8Array,
+    receive: (frame: Uint8Array) => { value: T } | undefined,
+    retryDelays: readonly number[],
+  ): Promise<T> {
+    if (this.stopped) return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
+    if (this.pending) return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
+    if (!retryDelays.length || retryDelays.some((delay) => !Number.isInteger(delay) || delay < 0)) {
+      return Promise.reject(new CompanionError('protocol', 'Invalid companion readiness retry schedule.'))
+    }
+    const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
+
+    return new Promise((resolve, reject) => {
+      let attempt = 0
+      let timer: ReturnType<typeof setTimeout>
+      const clear = () => {
+        clearTimeout(timer)
+        this.pending = undefined
+      }
+      const pending: PendingCommand = {
+        reject: (error) => {
+          clear()
+          reject(error)
+        },
+        receive: (frame) => {
+          try {
+            const result = receive(frame)
+            if (!result || this.pending !== pending) return
+            this.ignoredResponseCodes.add(frame[0])
+            clear()
+            resolve(result.value)
+          } catch (error) {
+            this.fail(error instanceof CompanionError ? error :
+              new CompanionError('protocol', 'Could not decode the companion readiness response.', { cause: error }))
+          }
+        },
+      }
+      this.pending = pending
+
+      const deadline = () => {
+        this.fail(new CompanionError(
+          'timeout', `The companion did not respond to readiness command ${command[0]} after the bounded retry schedule.`,
+        ))
+      }
+      const writeAttempt = () => {
+        if (this.pending !== pending) return
+        void this.writer.write(packet).then(() => {
+          if (this.pending !== pending) return
+          if (attempt < retryDelays.length - 1) {
+            attempt++
+            timer = setTimeout(writeAttempt, retryDelays[attempt])
+          } else {
+            timer = setTimeout(deadline, this.timeoutMs)
+          }
+        }, (error) => {
+          this.fail(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
+        })
+      }
+      timer = setTimeout(writeAttempt, retryDelays[0])
     })
   }
 

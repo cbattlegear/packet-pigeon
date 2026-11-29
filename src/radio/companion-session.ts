@@ -115,7 +115,7 @@ export class CompanionSession {
   private readonly environment?: WebSerialEnvironment
   private readonly bluetoothEnvironment?: WebBluetoothEnvironment
   private readonly timeoutMs: number
-  private readonly serialSettleMs: number
+  private readonly serialReadinessRetryDelays: readonly number[]
   private readonly locks?: LockProvider
   private readonly retryDelays: readonly number[]
   private snapshot = initial
@@ -148,7 +148,7 @@ export class CompanionSession {
     environment?: WebSerialEnvironment
     bluetoothEnvironment?: WebBluetoothEnvironment
     timeoutMs?: number
-    serialSettleMs?: number
+    serialReadinessRetryDelays?: readonly number[]
     locks?: LockProvider
     retryDelays?: readonly number[]
     openScopeStorage?: typeof openRadioStorage
@@ -157,7 +157,7 @@ export class CompanionSession {
     this.environment = options.environment
     this.bluetoothEnvironment = options.bluetoothEnvironment
     this.timeoutMs = options.timeoutMs ?? 5000
-    this.serialSettleMs = options.serialSettleMs ?? 1250
+    this.serialReadinessRetryDelays = options.serialReadinessRetryDelays ?? [0, 100, 250, 500, 1000, 2000]
     this.locks = options.locks ?? globalThis.navigator?.locks
     this.retryDelays = options.retryDelays ?? [1000, 2000, 4000, 8000, 16000]
     this.openScopeStorage = options.openScopeStorage ?? openRadioStorage
@@ -319,7 +319,7 @@ export class CompanionSession {
       }
       this.connection = connection
       this.expectedKey = restoration?.publicKey
-      attempt.opening = this.openConnection(attempt, connection, Boolean(restoration))
+      attempt.opening = this.openConnection(attempt, connection)
       const link = await attempt.opening
       if (!link || this.attempt !== attempt) return
       this.update({ ...initial, phase: 'handshake', transport: connection.kind })
@@ -334,24 +334,15 @@ export class CompanionSession {
     }
   }
 
-  private async openConnection(attempt: Attempt, connection: SelectedTransport, restoring = false) {
+  private async openConnection(attempt: Attempt, connection: SelectedTransport) {
     let port: CompanionLinkPort
     let opened = false
     try {
       if (connection.kind === 'usb') {
-        if (restoring && !connection.device.setSignals) {
-          throw new CompanionError(
-            'reconnect-failed',
-            'This browser cannot control USB DTR/RTS safely for automatic restoration. Use a current Web Serial browser.',
-          )
-        }
         await connection.device.open({ baudRate: 115200, flowControl: 'none' })
         opened = true
         if (connection.device.setSignals) {
           await connection.device.setSignals({ dataTerminalReady: false, requestToSend: false })
-          if (this.serialSettleMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, this.serialSettleMs))
-          }
         }
         port = connection.device
       } else if (connection.kind === 'bluetooth') {
@@ -1685,10 +1676,14 @@ export class CompanionSession {
   }
 
   private async initialize(attempt: Attempt, link: SerialLink) {
-    const capabilities = await link.request(Uint8Array.of(Command.deviceQuery, 3), (frame) => {
+    const queryCapabilities = (frame: Uint8Array) => {
       expectResponse(frame, Response.deviceInfo)
       return { value: decodeCapabilities(frame) }
-    })
+    }
+    const command = Uint8Array.of(Command.deviceQuery, 3)
+    const capabilities = this.snapshot.transport === 'usb'
+      ? await link.probe(command, queryCapabilities, this.serialReadinessRetryDelays)
+      : await link.request(command, queryCapabilities)
     const appName = new TextEncoder().encode('Packet Pigeon')
     const start = new Uint8Array(8 + appName.length)
     start[0] = Command.appStart

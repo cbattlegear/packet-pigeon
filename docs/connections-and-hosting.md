@@ -12,18 +12,25 @@ radio's full public key is checked before syncing. A successful identifiable
 USB connection also saves its radio public key and USB vendor/product IDs in
 browser storage. On a later page load, Packet Pigeon reads that saved target and
 uses `getPorts()` to find one exact descriptor match. It opens that authorized
-port without invoking the chooser, then immediately sets DTR and RTS to their safe,
-deasserted state (`dataTerminalReady: false`, `requestToSend: false`) after
-`open()` resolves. MeshCore companion clients use that state to avoid reset
-circuits; hardware flow control stays off. The Web Serial API exposes these
+port without invoking the chooser. When the API supports control signals, it
+then immediately sets DTR and RTS to their deasserted state
+(`dataTerminalReady: false`, `requestToSend: false`) after
+`open()` resolves. This leaves the post-open control state deasserted; hardware
+flow control stays off. The Web Serial API exposes these
 signals only through `setSignals()` after `open()`; they are not part of the
-open options. Packet Pigeon waits 1,250 ms for the
-serial/firmware link to settle before constructing the companion reader and
-sending command 22. That read-only capability query therefore cannot arrive
-while the port is opening or the radio is booting, and contains no reboot or
-bootloader instruction. If a browser cannot expose `setSignals()` for the
-saved port, automatic restoration stops before opening it and reports that a
-current Web Serial browser is required.
+open options. Post-open signal setup cannot undo an OS/driver DTR or RTS
+transition that already happened during `open()`. If that transition resets a
+device, Packet Pigeon still keeps the automatic connection intent: it starts a
+read-only command 22 readiness probe sequence at 0, 100, 250, 500, 1,000 and
+2,000 ms intervals. A response to that query is the evidence that firmware is
+ready; only then does Packet Pigeon send the app-start command and sync state.
+Late duplicate capability responses are harmless because command 22 is
+read-only. No fixed timer is treated as proof of readiness.
+The current [MeshCore `ArduinoSerialInterface` reports `isConnected()` as true
+without a transport-ready check and only emits framed responses after
+requests](https://github.com/meshcore-dev/MeshCore/blob/main/src/helpers/ArduinoSerialInterface.cpp),
+so stream existence or a quiet period cannot prove firmware readiness by
+themselves.
 Choosing a different transport or device replaces that saved target; choosing a
 device without stable browser identifiers disables refresh restoration for it.
 Manual USB connection still checks the reported full radio public key before
@@ -41,17 +48,27 @@ older versions of Packet Pigeon do not participate in this coordination.
 If the port cannot be released, the owning tab keeps the lock and disables
 reconnection until it is reloaded. If the browser or OS still holds the port,
 close the tab or unplug the device before trying again.
-Mocked transport and browser tests verify that refresh calls `getPorts()` and
-`open()`, applies the non-reset DTR/RTS state, waits for it to settle, and does
-not send command 22 early. Physical USB reopen behavior has not been tested. A reboot
-caused by host DTR/RTS transitions is distinct from an expected bootloader
-reset: Packet Pigeon does not enter the bootloader or send firmware-loader
-bytes; a bootloader reset requires an intentionally supplied DTR/RTS or reset
-sequence and is outside the read-only companion handshake. The [MeshCore
-flasher uses `DTR=false, RTS=true` for an intentional hardware reset and only
-then releases RTS](https://github.com/meshcore-dev/flasher.meshcore.io/blob/main/lib/console.js),
-while Packet Pigeon applies `DTR=false, RTS=false` and never toggles into the
-reset state.
+Mocked transport and browser tests deliberately reset the simulated device
+inside `open()`. They verify that refresh still reconnects automatically,
+retries command 22 until a response proves readiness, and does not send app
+start early. These mocks verify protocol sequencing, not that a browser can
+prevent a particular driver's hardware reset. Physical USB reopen behavior
+has not been tested.
+
+There is a platform constraint: Web Serial cannot guarantee pre-open DTR/RTS
+state because the specification invokes the operating system from
+[`open()`](https://serial.spec.whatwg.org/#dom-serialport-open) and only then
+exposes [`setSignals()`](https://serial.spec.whatwg.org/#dom-serialport-setsignals).
+OS/driver control-line glitches during open therefore cannot be fully suppressed
+in application JavaScript. Preventing the physical reset on affected hardware
+requires a lower-level/browser change, a WebUSB/CDC path with explicit reset
+control, or firmware/hardware that does not wire the host DTR/RTS transition to
+the reset circuit. Until then Packet Pigeon recovers automatically rather than
+requiring a user chooser. The [MeshCore flasher uses `DTR=false, RTS=true` for
+an intentional reset and then releases
+RTS](https://github.com/meshcore-dev/flasher.meshcore.io/blob/main/lib/console.js);
+Packet Pigeon instead applies `DTR=false, RTS=false` after open and never sends
+bootloader or firmware-loader bytes.
 
 `src/radio` exports `CompanionSession` and `getWebSerialSupport()`;
 `connect()` must be called directly from a user action for the port chooser.

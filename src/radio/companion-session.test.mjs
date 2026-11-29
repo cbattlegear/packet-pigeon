@@ -71,7 +71,7 @@ function sessionWith(port, timeoutMs = 1000, options = {}) {
   return new CompanionSession({
     environment: { secureContext: true, serial: { requestPort: async () => port, getPorts: async () => [] } },
     timeoutMs,
-    serialSettleMs: 0,
+    serialReadinessRetryDelays: [0],
     locks: fixtureLocks(),
     ...options,
   })
@@ -3378,7 +3378,7 @@ test('ownership and port enumeration failures give actionable errors', async () 
   assert.match(session.getSnapshot().error.message, /permissions/)
 })
 
-test('refresh restoration safely reopens an authorized USB port without invoking its chooser', async () => {
+test('refresh restoration automatically reopens an authorized USB port without invoking its chooser', async () => {
   let saved = null
   const originalPersistence = {
     load: () => saved,
@@ -3434,7 +3434,7 @@ test('refresh restoration safely reopens an authorized USB port without invoking
   assert.equal(saved, null)
 })
 
-test('USB restore refuses ambiguous radios and unsafe ports before opening', async () => {
+test('USB restore refuses ambiguous radios and probes ports without signal control', async () => {
   const target = {
     version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
   }
@@ -3464,10 +3464,10 @@ test('USB restore refuses ambiguous radios and unsafe ports before opening', asy
   let opens = 0
   unsafe.open = async () => { opens++ }
   await unavailable.restore()
-  assert.equal(unavailable.getSnapshot().error.code, 'reconnect-failed')
-  assert.match(unavailable.getSnapshot().error.message, /DTR\/RTS/)
-  assert.equal(opens, 0)
-  assert.deepEqual(unsafe.commands, [])
+  assert.equal(unavailable.getSnapshot().phase, 'ready')
+  assert.equal(opens, 1)
+  assert.deepEqual(unsafe.commands.map(([code]) => code), [22, 1, 4])
+  await unavailable.disconnect()
 })
 
 test('command 22 is not written until an explicit USB open has completed', async () => {
@@ -3485,37 +3485,80 @@ test('command 22 is not written until an explicit USB open has completed', async
   await session.disconnect()
 })
 
-test('automatic USB restore settles safe control signals before command 22', async () => {
+test('automatic USB restore retries the read-only probe after an open-time reset', async () => {
   const target = {
     version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
   }
   const port = workingPort()
   let opened = false
-  let dtr = true
-  let rts = true
+  let ready = false
   let resetTransitions = 0
-  port.open = async () => { opened = true }
-  port.setSignals = async ({ dataTerminalReady, requestToSend }) => {
-    if (dtr === true && rts === true && dataTerminalReady === false && requestToSend === true) resetTransitions++
-    dtr = dataTerminalReady
-    rts = requestToSend
+  let probes = 0
+  port.open = async () => {
+    opened = true
+    ready = false
+    resetTransitions++
   }
+  port.setSignals = async ({ dataTerminalReady, requestToSend }) => {
+    if (dataTerminalReady === false && requestToSend === true) resetTransitions++
+  }
+  port.writable = new WritableStream({
+    write: (packet) => {
+      const command = [...packet.slice(3)]
+      port.commands.push(command)
+      if (command[0] === 22) {
+        probes++
+        ready = probes >= 3
+        if (ready) port.emit(...deviceInfo())
+      } else if (command[0] === 1) {
+        assert.equal(ready, true)
+        port.emit(...deviceInfo())
+        port.emit(...selfInfo())
+      } else if (command[0] === 4) {
+        port.emit(2, 0, 0, 0, 0)
+        port.emit(4, 0, 0, 0, 0)
+      } else assert.fail(`Unexpected command ${command[0]}`)
+    },
+  })
   const session = new CompanionSession({
     environment: { secureContext: true, serial: { getPorts: async () => [port] } },
     locks: fixtureLocks(),
     timeoutMs: 1000,
-    serialSettleMs: 100,
+    serialReadinessRetryDelays: [0, 5, 10],
     connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
   })
   const originalCommands = port.commands
   const restore = session.restore()
-  await waitFor(() => opened && dtr === false && rts === false)
-  assert.deepEqual(originalCommands, [])
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  assert.deepEqual(originalCommands, [])
+  await waitFor(() => opened && probes > 0)
+  assert.ok(originalCommands.length > 0)
+  assert.ok(originalCommands.every(([code]) => code === 22))
   await restore
-  assert.equal(resetTransitions, 0)
-  assert.deepEqual(originalCommands.map(([code]) => code), [22, 1, 4])
+  assert.equal(resetTransitions, 1)
+  assert.equal(probes, 3)
+  assert.deepEqual(originalCommands.slice(0, 3).map(([code]) => code), [22, 22, 22])
+  assert.equal(originalCommands[3][0], 1)
+  assert.deepEqual(originalCommands.map(([code]) => code), [22, 22, 22, 1, 4])
+  await session.disconnect()
+})
+
+test('automatic USB readiness probes are bounded and cannot proceed to app start', async () => {
+  const target = {
+    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
+  }
+  const port = new FixturePort(() => {})
+  const session = new CompanionSession({
+    environment: { secureContext: true, serial: { getPorts: async () => [port] } },
+    locks: fixtureLocks(),
+    timeoutMs: 20,
+    serialReadinessRetryDelays: [0, 2, 4],
+    connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
+  })
+  await session.restore()
+  await waitFor(() => session.getSnapshot().phase === 'error')
+  assert.equal(session.getSnapshot().error.code, 'timeout')
+  assert.match(session.getSnapshot().error.message, /bounded retry schedule/)
+  assert.deepEqual(port.commands.map(([code]) => code), [22, 22, 22])
+  assert.equal(port.closed, true)
   await session.disconnect()
 })
 

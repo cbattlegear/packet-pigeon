@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
-test('USB refresh safely reopens before sending the companion handshake', async (t) => {
+test('USB refresh automatically recovers from an open-time reset before handshake', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -12,7 +12,7 @@ test('USB refresh safely reopens before sending the companion handshake', async 
   t.after(() => browser.close())
   const context = await browser.newContext()
   await context.addInitScript(() => {
-    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, signals: [], commands: [], events: [] }
+    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, probes: 0, signals: [], commands: [], events: [] }
     window.connectionFixture = fixture
     let incoming
     const encoder = new TextEncoder()
@@ -24,8 +24,10 @@ test('USB refresh safely reopens before sending the companion handshake', async 
         fixture.commands.push(command)
         fixture.events.push(`command:${command[0]}`)
         if (command[0] === 22) {
-          emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
+          fixture.probes++
+          if (fixture.probes >= 3) emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
         } else if (command[0] === 1) {
+          emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
           emit(Uint8Array.of(
             5, 1, 0, 0, ...new Uint8Array(32).fill(0xab),
             ...new Uint8Array(22), ...encoder.encode('Browser Refresh Fixture'),
@@ -41,6 +43,7 @@ test('USB refresh safely reopens before sending the companion handshake', async 
       } }),
       async open() {
         fixture.opens++
+        fixture.resets++
         fixture.events.push('open')
       },
       async setSignals(signals) {
@@ -76,13 +79,14 @@ test('USB refresh safely reopens before sending the companion handshake', async 
   assert.equal(await page.evaluate(() => window.connectionFixture.choices), 0)
   assert.equal(await page.evaluate(() => window.connectionFixture.scans), 1)
   assert.equal(await page.evaluate(() => window.connectionFixture.opens), 1)
-  assert.equal(await page.evaluate(() => window.connectionFixture.resets), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.resets), 1)
   assert.deepEqual(await page.evaluate(() => window.connectionFixture.signals), [
     { dataTerminalReady: false, requestToSend: false },
   ])
-  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands.slice(0, 3).map(([code]) => code)), [22, 1, 4])
-  assert.deepEqual((await page.evaluate(() => window.connectionFixture.events)).slice(0, 3), [
-    'open', 'signals', 'command:22',
+  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands.slice(0, 5).map(([code]) => code)),
+    [22, 22, 22, 1, 4])
+  assert.deepEqual((await page.evaluate(() => window.connectionFixture.events)).slice(0, 6), [
+    'open', 'signals', 'command:22', 'command:22', 'command:22', 'command:1',
   ])
 
   await openWorkspaceMenu(page, 'Radio connection')
