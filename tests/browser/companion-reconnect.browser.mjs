@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
-test('USB refresh automatically recovers from an open-time reset before handshake', async (t) => {
+test('USB refresh requires an explicit reopen without sending a handshake first', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -12,7 +12,7 @@ test('USB refresh automatically recovers from an open-time reset before handshak
   t.after(() => browser.close())
   const context = await browser.newContext()
   await context.addInitScript(() => {
-    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, probes: 0, signals: [], commands: [], events: [] }
+    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, commands: [] }
     window.connectionFixture = fixture
     let incoming
     const encoder = new TextEncoder()
@@ -22,12 +22,9 @@ test('USB refresh automatically recovers from an open-time reset before handshak
       writable: new WritableStream({ write(packet) {
         const command = [...packet.slice(3)]
         fixture.commands.push(command)
-        fixture.events.push(`command:${command[0]}`)
         if (command[0] === 22) {
-          fixture.probes++
-          if (fixture.probes >= 3) emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
-        } else if (command[0] === 1) {
           emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
+        } else if (command[0] === 1) {
           emit(Uint8Array.of(
             5, 1, 0, 0, ...new Uint8Array(32).fill(0xab),
             ...new Uint8Array(22), ...encoder.encode('Browser Refresh Fixture'),
@@ -44,12 +41,6 @@ test('USB refresh automatically recovers from an open-time reset before handshak
       async open() {
         fixture.opens++
         fixture.resets++
-        fixture.events.push('open')
-      },
-      async setSignals(signals) {
-        fixture.signals.push(signals)
-        fixture.events.push('signals')
-        if (signals.dataTerminalReady === false && signals.requestToSend === true) fixture.resets++
       },
       async close() {},
       getInfo() { return { usbVendorId: 1, usbProductId: 2 } },
@@ -75,19 +66,20 @@ test('USB refresh automatically recovers from an open-time reset before handshak
   assert(await page.evaluate(() => localStorage.getItem('packet-pigeon:companion-connection')))
 
   await page.reload()
-  await page.getByText('Browser Refresh Fixture · USB', { exact: true }).waitFor()
+  await page.getByText(/reopening a serial port may reset the radio/).waitFor()
   assert.equal(await page.evaluate(() => window.connectionFixture.choices), 0)
-  assert.equal(await page.evaluate(() => window.connectionFixture.scans), 1)
+  assert.equal(await page.evaluate(() => window.connectionFixture.scans), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.opens), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.resets), 0)
+  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands), [])
+  await openWorkspaceMenu(page, 'Radio connection')
+  await page.getByRole('button', { name: 'Connect USB' }).click()
+
+  await page.getByText('Browser Refresh Fixture · USB', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.connectionFixture.choices), 1)
   assert.equal(await page.evaluate(() => window.connectionFixture.opens), 1)
   assert.equal(await page.evaluate(() => window.connectionFixture.resets), 1)
-  assert.deepEqual(await page.evaluate(() => window.connectionFixture.signals), [
-    { dataTerminalReady: false, requestToSend: false },
-  ])
-  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands.slice(0, 5).map(([code]) => code)),
-    [22, 22, 22, 1, 4])
-  assert.deepEqual((await page.evaluate(() => window.connectionFixture.events)).slice(0, 6), [
-    'open', 'signals', 'command:22', 'command:22', 'command:22', 'command:1',
-  ])
+  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands.slice(0, 3).map(([code]) => code)), [22, 1, 4])
 
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Disconnect', exact: true }).click()

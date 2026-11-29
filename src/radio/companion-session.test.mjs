@@ -35,10 +35,7 @@ class FixturePort extends EventTarget {
   }
 
   async open(options) {
-    assert.deepEqual(options, { baudRate: 115200, flowControl: 'none' })
-  }
-
-  async setSignals() {
+    assert.deepEqual(options, { baudRate: 115200 })
   }
 
   async close() {
@@ -71,7 +68,6 @@ function sessionWith(port, timeoutMs = 1000, options = {}) {
   return new CompanionSession({
     environment: { secureContext: true, serial: { requestPort: async () => port, getPorts: async () => [] } },
     timeoutMs,
-    serialReadinessRetryDelays: [0],
     locks: fixtureLocks(),
     ...options,
   })
@@ -3378,7 +3374,7 @@ test('ownership and port enumeration failures give actionable errors', async () 
   assert.match(session.getSnapshot().error.message, /permissions/)
 })
 
-test('refresh restoration automatically reopens an authorized USB port without invoking its chooser', async () => {
+test('refresh restoration never reopens a USB port that may reset the radio', async () => {
   let saved = null
   const originalPersistence = {
     load: () => saved,
@@ -3401,11 +3397,9 @@ test('refresh restoration automatically reopens an authorized USB port without i
   let choices = 0
   let scans = 0
   let opens = 0
-  const signals = []
-  restoredPort.setSignals = async (value) => { signals.push(value) }
   restoredPort.open = async (options) => {
     opens++
-    assert.deepEqual(options, { baudRate: 115200, flowControl: 'none' })
+    assert.deepEqual(options, { baudRate: 115200 })
   }
   const restoredPersistence = {
     load: () => saved,
@@ -3423,18 +3417,25 @@ test('refresh restoration automatically reopens an authorized USB port without i
     },
   })
   await restored.restore()
-  assert.equal(restored.getSnapshot().phase, 'ready')
-  assert.equal(scans, 1)
+  assert.equal(restored.getSnapshot().phase, 'error')
+  assert.equal(restored.getSnapshot().error.code, 'reconnect-failed')
+  assert.match(restored.getSnapshot().error.message, /may reset the radio/)
+  assert.equal(scans, 0)
   assert.equal(choices, 0)
-  assert.equal(opens, 1)
-  assert.deepEqual(signals, [{ dataTerminalReady: false, requestToSend: false }])
-  assert.deepEqual(restoredPort.commands.map(([code]) => code), [22, 1, 4])
+  assert.equal(opens, 0)
+  assert.deepEqual(restoredPort.commands, [])
   assert.deepEqual(saved, target)
+
+  await restored.connect()
+  assert.equal(restored.getSnapshot().phase, 'ready')
+  assert.equal(choices, 1)
+  assert.equal(opens, 1)
+  assert.deepEqual(restoredPort.commands.map(([code]) => code), [22, 1, 4])
   await restored.disconnect()
   assert.equal(saved, null)
 })
 
-test('USB restore refuses ambiguous radios and probes ports without signal control', async () => {
+test('USB restore fails closed before serial enumeration or handshake', async () => {
   const target = {
     version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
   }
@@ -3450,24 +3451,10 @@ test('USB restore refuses ambiguous radios and probes ports without signal contr
     },
   })
   await refused.restore()
-  assert.equal(refused.getSnapshot().error.code, 'identity')
-  assert.match(refused.getSnapshot().error.message, /Multiple matching USB/)
-  assert.equal(enumerations, 1)
+  assert.equal(refused.getSnapshot().error.code, 'reconnect-failed')
+  assert.match(refused.getSnapshot().error.message, /Use Connect USB/)
+  assert.equal(enumerations, 0)
   assert.deepEqual(candidates.map((port) => port.commands), [[], []])
-
-  const unsafe = workingPort()
-  unsafe.setSignals = undefined
-  const unavailable = sessionWith(unsafe, 1000, {
-    connectionPersistence: persistence,
-    environment: { secureContext: true, serial: { getPorts: async () => [unsafe] } },
-  })
-  let opens = 0
-  unsafe.open = async () => { opens++ }
-  await unavailable.restore()
-  assert.equal(unavailable.getSnapshot().phase, 'ready')
-  assert.equal(opens, 1)
-  assert.deepEqual(unsafe.commands.map(([code]) => code), [22, 1, 4])
-  await unavailable.disconnect()
 })
 
 test('command 22 is not written until an explicit USB open has completed', async () => {
@@ -3483,124 +3470,6 @@ test('command 22 is not written until an explicit USB open has completed', async
   await connection
   assert.deepEqual(port.commands.map(([code]) => code), [22, 1, 4])
   await session.disconnect()
-})
-
-test('automatic USB restore retries the read-only probe after an open-time reset', async () => {
-  const target = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
-  }
-  const port = workingPort()
-  let opened = false
-  let ready = false
-  let resetTransitions = 0
-  let probes = 0
-  port.open = async () => {
-    opened = true
-    ready = false
-    resetTransitions++
-  }
-  port.setSignals = async ({ dataTerminalReady, requestToSend }) => {
-    if (dataTerminalReady === false && requestToSend === true) resetTransitions++
-  }
-  port.writable = new WritableStream({
-    write: (packet) => {
-      const command = [...packet.slice(3)]
-      port.commands.push(command)
-      if (command[0] === 22) {
-        probes++
-        ready = probes >= 3
-        if (ready) port.emit(...deviceInfo())
-      } else if (command[0] === 1) {
-        assert.equal(ready, true)
-        port.emit(...deviceInfo())
-        port.emit(...selfInfo())
-      } else if (command[0] === 4) {
-        port.emit(2, 0, 0, 0, 0)
-        port.emit(4, 0, 0, 0, 0)
-      } else assert.fail(`Unexpected command ${command[0]}`)
-    },
-  })
-  const session = new CompanionSession({
-    environment: { secureContext: true, serial: { getPorts: async () => [port] } },
-    locks: fixtureLocks(),
-    timeoutMs: 1000,
-    serialReadinessRetryDelays: [0, 5, 10],
-    connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
-  })
-  const originalCommands = port.commands
-  const restore = session.restore()
-  await waitFor(() => opened && probes > 0)
-  assert.ok(originalCommands.length > 0)
-  assert.ok(originalCommands.every(([code]) => code === 22))
-  await restore
-  assert.equal(resetTransitions, 1)
-  assert.equal(probes, 3)
-  assert.deepEqual(originalCommands.slice(0, 3).map(([code]) => code), [22, 22, 22])
-  assert.equal(originalCommands[3][0], 1)
-  assert.deepEqual(originalCommands.map(([code]) => code), [22, 22, 22, 1, 4])
-  await session.disconnect()
-})
-
-test('automatic USB readiness probes are bounded and cannot proceed to app start', async () => {
-  const target = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
-  }
-  const port = new FixturePort(() => {})
-  const session = new CompanionSession({
-    environment: { secureContext: true, serial: { getPorts: async () => [port] } },
-    locks: fixtureLocks(),
-    timeoutMs: 20,
-    serialReadinessRetryDelays: [0, 2, 4],
-    connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
-  })
-  await session.restore()
-  await waitFor(() => session.getSnapshot().phase === 'error')
-  assert.equal(session.getSnapshot().error.code, 'timeout')
-  assert.match(session.getSnapshot().error.message, /bounded retry schedule/)
-  assert.deepEqual(port.commands.map(([code]) => code), [22, 22, 22])
-  assert.equal(port.closed, true)
-  await session.disconnect()
-})
-
-test('a hung readiness write fails on its deadline and retains transport ownership', async () => {
-  const target = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
-  }
-  const never = new Promise(() => {})
-  const port = workingPort()
-  port.writable = new WritableStream({
-    write: (packet) => {
-      port.commands.push([...packet.slice(3)])
-      return never
-    },
-    abort: () => never,
-  })
-  let owned = false
-  const locks = {
-    async request(_name, _options, callback) {
-      if (owned) return callback(null)
-      owned = true
-      try { return await callback({}) }
-      finally { owned = false }
-    },
-  }
-  const session = new CompanionSession({
-    environment: { secureContext: true, serial: { getPorts: async () => [port] } },
-    locks,
-    timeoutMs: 20,
-    serialReadinessRetryDelays: [0],
-    connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
-  })
-  await Promise.race([
-    session.restore(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Restore write deadline did not fire')), 500)),
-  ])
-  await waitFor(() => session.getSnapshot().phase === 'error')
-  assert.equal(session.getSnapshot().error.code, 'cleanup-failed')
-  assert.match(session.getSnapshot().error.message, /Reload/)
-  assert.deepEqual(port.commands.map(([code]) => code), [22])
-  assert.equal(port.closed, false)
-  assert.equal(owned, true)
 })
 
 test('a blocked manual connection cannot clear another tab saved radio target', async () => {

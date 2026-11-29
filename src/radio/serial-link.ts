@@ -24,7 +24,6 @@ export class SerialLink {
   private readonly timeoutMs: number
   private readonly transport: CompanionTransport
   private pending?: PendingCommand
-  private readonly ignoredResponseCodes = new Set<number>()
   private stopped = false
   private closing?: Promise<void>
 
@@ -76,7 +75,6 @@ export class SerialLink {
         }
         for (const frame of decoder ? decoder.read(value) : value.length ? [value] : []) {
           if (this.stopped) return
-          if (this.ignoredResponseCodes.has(frame[0])) continue
           if (frame[0] >= 0x80) {
             const pending = this.pending
             if (pending?.matchesPush?.(frame)) pending.receive(frame)
@@ -151,89 +149,6 @@ export class SerialLink {
     })
   }
 
-  probe<T>(
-    command: Uint8Array,
-    receive: (frame: Uint8Array) => { value: T } | undefined,
-    retryDelays: readonly number[],
-  ): Promise<T> {
-    if (this.stopped) return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
-    if (this.pending) return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
-    if (!retryDelays.length || retryDelays.some((delay) => !Number.isInteger(delay) || delay < 0)) {
-      return Promise.reject(new CompanionError('protocol', 'Invalid companion readiness retry schedule.'))
-    }
-    const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
-
-    return new Promise((resolve, reject) => {
-      let attempt = 0
-      let timer: ReturnType<typeof setTimeout>
-      let writeTimer: ReturnType<typeof setTimeout>
-      let writing = false
-      let result: { value: T } | undefined
-      const clear = () => {
-        clearTimeout(timer)
-        clearTimeout(writeTimer)
-        this.pending = undefined
-      }
-      const complete = () => {
-        if (!result || writing || this.pending !== pending) return
-        clear()
-        resolve(result.value)
-      }
-      const pending: PendingCommand = {
-        reject: (error) => {
-          clear()
-          reject(error)
-        },
-        receive: (frame) => {
-          try {
-            const decoded = receive(frame)
-            if (!decoded || this.pending !== pending || result) return
-            result = decoded
-            this.ignoredResponseCodes.add(frame[0])
-            complete()
-          } catch (error) {
-            this.fail(error instanceof CompanionError ? error :
-              new CompanionError('protocol', 'Could not decode the companion readiness response.', { cause: error }))
-          }
-        },
-      }
-      this.pending = pending
-
-      const deadline = () => {
-        this.fail(new CompanionError(
-          'timeout', `The companion did not respond to readiness command ${command[0]} after the bounded retry schedule.`,
-        ))
-      }
-      const writeAttempt = () => {
-        if (this.pending !== pending) return
-        writing = true
-        writeTimer = setTimeout(() => {
-          this.fail(new CompanionError(
-            'timeout', `Readiness command ${command[0]} write did not finish within the request deadline.`,
-          ))
-        }, this.timeoutMs)
-        void this.writer.write(packet).then(() => {
-          writing = false
-          clearTimeout(writeTimer)
-          if (this.pending !== pending) return
-          if (result) {
-            complete()
-            return
-          }
-          if (attempt < retryDelays.length - 1) {
-            attempt++
-            timer = setTimeout(writeAttempt, retryDelays[attempt])
-          } else {
-            timer = setTimeout(deadline, this.timeoutMs)
-          }
-        }, (error) => {
-          this.fail(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
-        })
-      }
-      timer = setTimeout(writeAttempt, retryDelays[0])
-    })
-  }
-
   async sendWithoutReply(command: Uint8Array) {
     if (this.stopped) throw new CompanionError('disconnected', 'The radio connection is closed.')
     if (this.pending) throw new CompanionError('protocol', 'A companion command is already pending.')
@@ -256,22 +171,8 @@ export class SerialLink {
   }
 
   private async closeStreams() {
-    // A locked Web Serial write can keep abort() pending; retain ownership on
-    // that path rather than presenting an unverified close as success.
-    const closing = Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
-    let timer: ReturnType<typeof setTimeout>
-    try {
-      await Promise.race([
-        closing,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(
-            new Error('The serial streams did not release within the close deadline.'),
-          ), this.timeoutMs)
-        }),
-      ])
-    } finally {
-      clearTimeout(timer!)
-    }
+    // Either stream may already be errored or released after physical removal.
+    await Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
     this.writer.releaseLock()
     await this.port.close()
   }

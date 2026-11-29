@@ -115,7 +115,6 @@ export class CompanionSession {
   private readonly environment?: WebSerialEnvironment
   private readonly bluetoothEnvironment?: WebBluetoothEnvironment
   private readonly timeoutMs: number
-  private readonly serialReadinessRetryDelays: readonly number[]
   private readonly locks?: LockProvider
   private readonly retryDelays: readonly number[]
   private snapshot = initial
@@ -148,7 +147,6 @@ export class CompanionSession {
     environment?: WebSerialEnvironment
     bluetoothEnvironment?: WebBluetoothEnvironment
     timeoutMs?: number
-    serialReadinessRetryDelays?: readonly number[]
     locks?: LockProvider
     retryDelays?: readonly number[]
     openScopeStorage?: typeof openRadioStorage
@@ -157,7 +155,6 @@ export class CompanionSession {
     this.environment = options.environment
     this.bluetoothEnvironment = options.bluetoothEnvironment
     this.timeoutMs = options.timeoutMs ?? 5000
-    this.serialReadinessRetryDelays = options.serialReadinessRetryDelays ?? [0, 100, 250, 500, 1000, 2000]
     this.locks = options.locks ?? globalThis.navigator?.locks
     this.retryDelays = options.retryDelays ?? [1000, 2000, 4000, 8000, 16000]
     this.openScopeStorage = options.openScopeStorage ?? openRadioStorage
@@ -336,14 +333,9 @@ export class CompanionSession {
 
   private async openConnection(attempt: Attempt, connection: SelectedTransport) {
     let port: CompanionLinkPort
-    let opened = false
     try {
       if (connection.kind === 'usb') {
-        await connection.device.open({ baudRate: 115200, flowControl: 'none' })
-        opened = true
-        if (connection.device.setSignals) {
-          await connection.device.setSignals({ dataTerminalReady: false, requestToSend: false })
-        }
+        await connection.device.open({ baudRate: 115200 })
         port = connection.device
       } else if (connection.kind === 'bluetooth') {
         port = await openBluetoothPort(connection.device)
@@ -352,13 +344,6 @@ export class CompanionSession {
         port = await openLanPort(connection.url)
       }
     } catch (error) {
-      if (opened && connection.kind === 'usb') {
-        try {
-          await this.closePort(connection.device)
-        } catch (cause) {
-          throw cleanupError(cause)
-        }
-      }
       if (error instanceof CompanionError && error.code === 'cleanup-failed') {
         this.cleanup = Promise.reject(error)
         void this.cleanup.catch(() => {})
@@ -1676,14 +1661,10 @@ export class CompanionSession {
   }
 
   private async initialize(attempt: Attempt, link: SerialLink) {
-    const queryCapabilities = (frame: Uint8Array) => {
+    const capabilities = await link.request(Uint8Array.of(Command.deviceQuery, 3), (frame) => {
       expectResponse(frame, Response.deviceInfo)
       return { value: decodeCapabilities(frame) }
-    }
-    const command = Uint8Array.of(Command.deviceQuery, 3)
-    const capabilities = this.snapshot.transport === 'usb'
-      ? await link.probe(command, queryCapabilities, this.serialReadinessRetryDelays)
-      : await link.request(command, queryCapabilities)
+    })
     const appName = new TextEncoder().encode('Packet Pigeon')
     const start = new Uint8Array(8 + appName.length)
     start[0] = Command.appStart
@@ -1754,36 +1735,13 @@ export class CompanionSession {
 
   private async restoreConnection(target: CompanionConnectionTarget): Promise<SelectedTransport> {
     if (target.transport === 'usb') {
-      const serial = (this.environment ?? browserSerialEnvironment()).serial
-      if (!serial?.getPorts) {
-        throw new CompanionError(
-          'reconnect-failed', 'This browser cannot restore the saved USB radio. Use Connect USB to reconnect.',
-        )
-      }
-      let ports: CompanionSerialPort[]
-      try {
-        ports = await serial.getPorts()
-      } catch (cause) {
-        throw new CompanionError(
-          'reconnect-failed', 'Could not access previously authorized USB radios. Use Connect USB to reconnect.',
-          { cause },
-        )
-      }
-      const matches = ports.filter((port) => {
-        const info = port.getInfo?.()
-        return info?.usbVendorId === target.vendorId && info.usbProductId === target.productId
-      })
-      if (matches.length === 0) {
-        throw new CompanionError(
-          'reconnect-failed', 'The saved USB radio is unavailable or its permission was revoked. Use Connect USB to reconnect.',
-        )
-      }
-      if (matches.length > 1) {
-        throw new CompanionError(
-          'identity', 'Multiple matching USB radios are authorized. Use Connect USB to choose the correct radio.',
-        )
-      }
-      return { kind: 'usb', device: matches[0] }
+      // Reopening a previously authorized Web Serial port can toggle DTR/RTS
+      // and reset some USB serial companions. Web Serial exposes no pre-open
+      // signal option, so a refresh must require an explicit user connection.
+      throw new CompanionError(
+        'reconnect-failed',
+        'Automatic USB restoration is unavailable because reopening a serial port may reset the radio. Use Connect USB to reconnect.',
+      )
     }
     const bluetooth = (this.bluetoothEnvironment ?? browserBluetoothEnvironment()).bluetooth
     if (!bluetooth?.getDevices) {
