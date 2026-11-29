@@ -139,6 +139,134 @@ test('touch-sized menu alternative and dialogs fit a narrow window', async (t) =
   assert(menuBounds.y >= 0 && menuBounds.y + menuBounds.height <= 560)
 })
 
+test('channel conversation shares messages, drafts, sending, receiving and reactions with Chats', async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1260, height: 900 } })
+  t.after(() => context.close())
+  const page = await context.newPage()
+  page.setDefaultTimeout(8_000)
+  await page.route(`${url}channel-conversation-fixture`, async (route) => route.fulfill({
+    contentType: 'text/html', body: await server.transformIndexHtml(
+      '/channel-conversation-fixture', '<html><head></head><body><div id="fixture"></div></body></html>',
+    ),
+  }))
+  await page.goto(`${url}channel-conversation-fixture`)
+  await page.evaluate(async (radio) => {
+    const { default: React } = await import('/node_modules/.vite/deps/react.js')
+    const { createRoot } = (await import('/node_modules/.vite/deps/react-dom_client.js')).default
+    const { ChannelsPanel } = await import('/src/channels/ChannelsPanel.tsx')
+    const { ChatPanel } = await import('/src/chats/ChatPanel.tsx')
+    const { DirectMessages } = await import('/src/integration/direct-messages.ts')
+    const { defaultPreferences } = await import('/src/preferences/appPreferences.ts')
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    await import('/src/index.css')
+    const key = radioKeyFromPublicKey(radio)
+    const channel = { index: 1, name: 'Public' }
+    const receipt = {
+      id: 'alice', conversationId: 'channel:1', sender: '', text: 'Alice: Hello',
+      timestamp: 1704067200000,
+      receipt: {
+        kind: 'channel-text', receiptId: 'alice', channelIndex: 1, textType: 0,
+        senderTimestamp: 1704067200, text: 'Alice: Hello', pathLength: 1, snrDb: -12,
+      },
+    }
+    const storage = await openRadioStorage()
+    try {
+      await storage.update(key, {
+        channels: [channel], messages: [receipt], preferences: { selectedConversationId: 'channel:1' },
+      })
+    } finally { storage.close() }
+
+    const listeners = new Set()
+    const snapshot = {
+      phase: 'ready', transport: 'usb',
+      device: { name: 'Pigeon', publicKey: radio, capabilities: { maxChannels: 8, firmwareProtocolVersion: 14 } },
+      channels: [channel],
+    }
+    const source = {
+      getSnapshot: () => snapshot,
+      subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      subscribeToPushes: () => () => {},
+      async sendChannel(...args) { window.channelConversationSends.push(args) },
+      async sendDirect() {},
+      async resetDirectPath() {},
+    }
+    const direct = new DirectMessages(source)
+    await direct.load(key)
+    window.channelConversationSends = []
+    window.receiveChannelMessage = async () => {
+      const incoming = {
+        ...receipt, id: 'bob', text: 'Bob: New arrival', timestamp: 1704067260000,
+        receipt: { ...receipt.receipt, receiptId: 'bob', senderTimestamp: 1704067260, text: 'Bob: New arrival' },
+      }
+      const storage = await openRadioStorage()
+      try { await storage.update(key, { messages: [incoming] }) }
+      finally { storage.close() }
+      await direct.load(key)
+    }
+
+    function Fixture() {
+      const [section, setSection] = React.useState('channels')
+      const status = React.useSyncExternalStore(direct.subscribe, direct.getSnapshot)
+      const shared = {
+        snapshot, messageSync: { sync: async () => {} }, messageStatus: { syncing: false, pending: false },
+        direct, status, cacheSaving: false, nodeSession: source, preferences: defaultPreferences, locale: 'en',
+      }
+      return React.createElement(React.Fragment, null,
+        React.createElement('button', { type: 'button', onClick: () => setSection('chats') }, 'Switch to Chats'),
+        React.createElement('button', { type: 'button', onClick: () => setSection('channels') }, 'Switch to Channels'),
+        section === 'channels'
+          ? React.createElement(ChannelsPanel, {
+            snapshot, session: source, cache: { renameChannelRetention: async () => {} },
+            cacheSaving: false, messageSyncing: false, onBlockedSendersChanged() {}, conversation: shared,
+          })
+          : React.createElement(ChatPanel, { ...shared, active: true }),
+      )
+    }
+    createRoot(document.getElementById('fixture')).render(React.createElement(Fixture))
+  }, radio)
+
+  const open = () => page.getByRole('button', { name: 'Open Public conversation', exact: true })
+  await open().click()
+  let conversation = page.getByRole('region', { name: 'Conversation with Public' })
+  await conversation.getByText('Hello', { exact: true }).waitFor()
+  await conversation.getByLabel('Message', { exact: true }).fill('Draft from Channels')
+  await page.waitForFunction(async (radio) => {
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    const storage = await openRadioStorage()
+    try { return (await storage.read(radioKeyFromPublicKey(radio))).readMessages?.includes('alice') }
+    finally { storage.close() }
+  }, radio)
+  await page.getByRole('button', { name: 'Switch to Chats', exact: true }).click()
+  conversation = page.getByRole('region', { name: 'Conversation with Public' })
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Draft from Channels')
+  assert.equal(await conversation.getByText('Hello', { exact: true }).count(), 1)
+  await page.getByRole('button', { name: 'Switch to Channels', exact: true }).click()
+  await open().click()
+  conversation = page.getByRole('region', { name: 'Conversation with Public' })
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Draft from Channels')
+  await conversation.getByRole('button', { name: 'Send message', exact: true }).click()
+  await conversation.getByText('Accepted by radio', { exact: true }).waitFor()
+  await page.evaluate(() => window.receiveChannelMessage())
+  await conversation.getByText('New arrival', { exact: true }).waitFor()
+
+  const alice = conversation.locator('[data-receipt-id="alice"]')
+  await alice.getByRole('button', { name: 'Message actions' }).click()
+  await page.getByRole('group', { name: 'Channel message context actions' })
+    .getByRole('button', { name: 'React to message: Hello' }).click()
+  await page.getByRole('dialog', { name: 'React to message' })
+    .getByRole('button', { name: 'React with Heart', exact: true }).click()
+  await alice.getByText('❤️ 1', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.channelConversationSends.length), 2)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await page.locator('.channel-browser').isVisible(), false)
+  assert.equal(await page.getByRole('button', { name: 'All channels', exact: true }).isVisible(), true)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await page.getByRole('button', { name: 'All channels', exact: true }).click()
+  assert.equal(await page.locator('.channel-browser').isVisible(), true)
+  assert.equal(await page.locator('.channel-detail').isVisible(), false)
+})
+
 test('ready-radio actions require confirmation, preserve rename hooks, and report failures', async (t) => {
   const context = await browser.newContext()
   t.after(() => context.close())

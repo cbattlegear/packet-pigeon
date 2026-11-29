@@ -186,7 +186,7 @@ function App() {
     : messageStatus.pending || messageStatus.error ? 'Needs attention' : null
   const syncStatus = [radioSyncStatus, receiptSyncStatus].filter(Boolean).join(' · ')
   const cacheDetail = cacheStatus.error ? 'Cache needs attention' : cacheStatus.pending ? `Saving ${cacheStatus.pending} update(s)` : null
-  const chatView = activeSection === 'Chats'
+  const chatView = activeSection === 'Chats' || activeSection === 'Channels'
 
   useEffect(() => messageSync.startAutomaticSync(cache.subscribe), [])
   useEffect(() => { void session.restore() }, [])
@@ -466,9 +466,17 @@ function App() {
           </div>
         )}
         {activeSection === 'Channels' && (
-          <div className="section-pane">
+          <div className="section-pane channels-section">
             <div className="pane-heading"><h1>Channels</h1></div>
             <ChannelsPanel snapshot={snapshot} session={session} cache={cache} cacheSaving={cacheStatus.saving} messageSyncing={messageStatus.syncing}
+              conversation={{
+                snapshot, messageSync, messageStatus, direct: directMessages, status: directStatus,
+                cacheSaving: cacheStatus.saving, nodeSession: session, preferences: settings.preferences,
+                locale: settings.locale, mapPosition: sharePosition, observationSource: session,
+                pathNodes: knownPathNodes, mapPathNodes, onPathMap: showPathOnMap,
+                onActiveConversation: setActiveChat,
+                readChannelKey: (key, channel) => session.readChannelShareKey(key, channel.index, channel.name),
+              }}
               radioNavigation={radioNavigation?.section === 'Channels' ? radioNavigation : null} onRadioNavigationHandled={clearRadioNavigation}
               onImport={() => setShareDialog({ kind: 'import' })}
               onBlockedSendersChanged={(key) => {
