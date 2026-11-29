@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
-test('USB companion restores after refresh and deliberate disconnect remains deliberate', async (t) => {
+test('USB refresh requires an explicit reopen without sending a handshake first', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -12,7 +12,7 @@ test('USB companion restores after refresh and deliberate disconnect remains del
   t.after(() => browser.close())
   const context = await browser.newContext()
   await context.addInitScript(() => {
-    const fixture = { choices: 0, scans: 0, commands: [] }
+    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, commands: [] }
     window.connectionFixture = fixture
     let incoming
     const encoder = new TextEncoder()
@@ -38,7 +38,10 @@ test('USB companion restores after refresh and deliberate disconnect remains del
           throw Error(`Unexpected command ${command[0]}`)
         }
       } }),
-      async open() {},
+      async open() {
+        fixture.opens++
+        fixture.resets++
+      },
       async close() {},
       getInfo() { return { usbVendorId: 1, usbProductId: 2 } },
     })
@@ -62,19 +65,20 @@ test('USB companion restores after refresh and deliberate disconnect remains del
   assert.equal(await page.evaluate(() => window.connectionFixture.choices), 1)
   assert(await page.evaluate(() => localStorage.getItem('packet-pigeon:companion-connection')))
 
-  await page.evaluate(() => sessionStorage.setItem('packet-pigeon:hide-port', '1'))
   await page.reload()
-  await page.getByText(/The saved USB radio is unavailable/).waitFor()
+  await page.getByText(/reopening a serial port may reset the radio/).waitFor()
   assert.equal(await page.evaluate(() => window.connectionFixture.choices), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.scans), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.opens), 0)
+  assert.equal(await page.evaluate(() => window.connectionFixture.resets), 0)
   assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands), [])
   await openWorkspaceMenu(page, 'Radio connection')
-  await page.getByRole('button', { name: 'Connect USB' }).waitFor()
+  await page.getByRole('button', { name: 'Connect USB' }).click()
 
-  await page.evaluate(() => sessionStorage.removeItem('packet-pigeon:hide-port'))
-  await page.reload()
   await page.getByText('Browser Refresh Fixture · USB', { exact: true }).waitFor()
-  assert.equal(await page.evaluate(() => window.connectionFixture.choices), 0)
-  assert.equal(await page.evaluate(() => window.connectionFixture.scans), 1)
+  assert.equal(await page.evaluate(() => window.connectionFixture.choices), 1)
+  assert.equal(await page.evaluate(() => window.connectionFixture.opens), 1)
+  assert.equal(await page.evaluate(() => window.connectionFixture.resets), 1)
   assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands.slice(0, 3).map(([code]) => code)), [22, 1, 4])
 
   await openWorkspaceMenu(page, 'Radio connection')

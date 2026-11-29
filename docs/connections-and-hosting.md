@@ -10,21 +10,26 @@ cache errors. After an unexpected disconnect, the same tab retries the
 previously authorized port with delays of 1, 2, 4, 8 and 16 seconds. The
 radio's full public key is checked before syncing. A successful identifiable
 USB connection also saves its radio public key and USB vendor/product IDs in
-browser storage. On a later page load, Packet Pigeon asks the browser for
-previously authorized ports with `getPorts()` and restores only one exact
-descriptor match, then checks the radio key before reading contacts or other
-state. It does not invoke the device chooser during refresh restoration.
+browser storage. On a later page load, Packet Pigeon reads that saved target but
+does **not** ask for or reopen a previously authorized USB port:
+during refresh restoration: some USB-serial devices treat DTR/RTS transitions
+from `SerialPort.open()`/close as a hardware reset. Web Serial offers no
+pre-open signal configuration, so silently reopening an enumerated port cannot
+guarantee that the radio will not reboot. The shell keeps the saved radio
+descriptor and asks the user to choose **Connect USB** instead. The explicit
+chooser and port open happen under user control; command 22 is then sent only
+after `open()` resolves and the serial streams are available. That handshake
+command is a read-only device capability query and contains no reboot or
+bootloader instruction.
 Choosing a different transport or device replaces that saved target; choosing a
 device without stable browser identifiers disables refresh restoration for it.
-If multiple authorized ports
-match the original USB vendor and product, recovery stops rather than guessing;
-use **Connect USB** to select a port. A missing port, revoked permission, a
-failed identity check, or exhausted retries also requires manual recovery.
+Manual USB connection still checks the reported full radio public key before
+syncing state. A missing port, revoked permission, failed identity check, or
+exhausted retry requires manual recovery.
 **Disconnect** cancels recovery and clears the saved refresh target. Refresh
-restoration still depends on the browser exposing the authorized port and USB
-identifiers; when it cannot, the shell remains disconnected and explains which
-connection action to use. The public-key handshake is not cryptographic
-authentication.
+restoration remains explicit for USB. Bluetooth restoration still depends on
+browser permission to enumerate the authorized device. The public-key handshake
+is not cryptographic authentication.
 
 Web Locks reserve one USB session per origin across cooperating Packet Pigeon
 tabs, including during retries; a second tab must wait for the owner to release
@@ -33,8 +38,13 @@ older versions of Packet Pigeon do not participate in this coordination.
 If the port cannot be released, the owning tab keeps the lock and disables
 reconnection until it is reloaded. If the browser or OS still holds the port,
 close the tab or unplug the device before trying again.
-Automatic USB recovery has been exercised with mocked ports, not a physical
-unplug/replug on every supported browser.
+Mocked transport tests verify that refresh never calls `getPorts()`/`open()` or
+sends command 22, and that explicit connections wait for port open completion
+before handshake. Physical USB reopen behavior has not been tested. A reboot
+caused by host DTR/RTS transitions is distinct from an expected bootloader
+reset: Packet Pigeon does not enter the bootloader or send firmware-loader
+bytes; a bootloader reset requires an intentionally supplied DTR/RTS or reset
+sequence and is outside the read-only companion handshake.
 
 `src/radio` exports `CompanionSession` and `getWebSerialSupport()`;
 `connect()` must be called directly from a user action for the port chooser.

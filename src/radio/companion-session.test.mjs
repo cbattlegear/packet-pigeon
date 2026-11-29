@@ -3374,7 +3374,7 @@ test('ownership and port enumeration failures give actionable errors', async () 
   assert.match(session.getSnapshot().error.message, /permissions/)
 })
 
-test('refresh restoration reuses an authorized USB port without invoking its chooser', async () => {
+test('refresh restoration never reopens a USB port that may reset the radio', async () => {
   let saved = null
   const originalPersistence = {
     load: () => saved,
@@ -3396,6 +3396,11 @@ test('refresh restoration reuses an authorized USB port without invoking its cho
   const restoredPort = workingPort()
   let choices = 0
   let scans = 0
+  let opens = 0
+  restoredPort.open = async (options) => {
+    opens++
+    assert.deepEqual(options, { baudRate: 115200 })
+  }
   const restoredPersistence = {
     load: () => saved,
     save: (value) => { saved = value },
@@ -3412,55 +3417,59 @@ test('refresh restoration reuses an authorized USB port without invoking its cho
     },
   })
   await restored.restore()
-  assert.equal(restored.getSnapshot().phase, 'ready')
-  assert.equal(scans, 1)
+  assert.equal(restored.getSnapshot().phase, 'error')
+  assert.equal(restored.getSnapshot().error.code, 'reconnect-failed')
+  assert.match(restored.getSnapshot().error.message, /may reset the radio/)
+  assert.equal(scans, 0)
   assert.equal(choices, 0)
-  assert.deepEqual(restoredPort.commands.map(([code]) => code), [22, 1, 4])
+  assert.equal(opens, 0)
+  assert.deepEqual(restoredPort.commands, [])
+  assert.deepEqual(saved, target)
 
+  await restored.connect()
+  assert.equal(restored.getSnapshot().phase, 'ready')
+  assert.equal(choices, 1)
+  assert.equal(opens, 1)
+  assert.deepEqual(restoredPort.commands.map(([code]) => code), [22, 1, 4])
   await restored.disconnect()
   assert.equal(saved, null)
-  scans = 0
-  const afterDeliberateDisconnect = sessionWith(workingPort(), 1000, {
-    connectionPersistence: restoredPersistence,
-    environment: { secureContext: true, serial: { getPorts: async () => { scans++; return [] } } },
-  })
-  await afterDeliberateDisconnect.restore()
-  assert.equal(afterDeliberateDisconnect.getSnapshot().phase, 'idle')
-  assert.equal(scans, 0)
 })
 
-test('refresh restoration refuses missing, ambiguous and different USB radios', async () => {
+test('USB restore fails closed before serial enumeration or handshake', async () => {
   const target = {
     version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
   }
   const persistence = { load: () => target, save: () => {}, clear: () => {} }
 
-  const missing = sessionWith(workingPort(), 1000, {
+  const candidates = [workingPort(), workingPort(0xcd)]
+  let enumerations = 0
+  const refused = sessionWith(workingPort(), 1000, {
     connectionPersistence: persistence,
-    environment: { secureContext: true, serial: { getPorts: async () => [] } },
+    environment: {
+      secureContext: true,
+      serial: { getPorts: async () => { enumerations++; return candidates } },
+    },
   })
-  await missing.restore()
-  assert.equal(missing.getSnapshot().error.code, 'reconnect-failed')
-  assert.match(missing.getSnapshot().error.message, /Use Connect USB/)
-
-  const candidates = [workingPort(), workingPort()]
-  const ambiguous = sessionWith(workingPort(), 1000, {
-    connectionPersistence: persistence,
-    environment: { secureContext: true, serial: { getPorts: async () => candidates } },
-  })
-  await ambiguous.restore()
-  assert.equal(ambiguous.getSnapshot().error.code, 'identity')
+  await refused.restore()
+  assert.equal(refused.getSnapshot().error.code, 'reconnect-failed')
+  assert.match(refused.getSnapshot().error.message, /Use Connect USB/)
+  assert.equal(enumerations, 0)
   assert.deepEqual(candidates.map((port) => port.commands), [[], []])
+})
 
-  const wrong = workingPort(0xcd)
-  const different = sessionWith(wrong, 1000, {
-    connectionPersistence: persistence,
-    environment: { secureContext: true, serial: { getPorts: async () => [wrong] } },
-  })
-  await different.restore()
-  assert.equal(different.getSnapshot().error.code, 'identity')
-  assert.deepEqual(wrong.commands.map(([code]) => code), [22, 1])
-  assert.equal(wrong.closed, true)
+test('command 22 is not written until an explicit USB open has completed', async () => {
+  const port = workingPort()
+  let releaseOpen
+  const opening = new Promise((resolve) => { releaseOpen = resolve })
+  port.open = async () => { await opening }
+  const session = sessionWith(port)
+  const connection = session.connect()
+  await waitFor(() => typeof releaseOpen === 'function')
+  assert.deepEqual(port.commands, [])
+  releaseOpen()
+  await connection
+  assert.deepEqual(port.commands.map(([code]) => code), [22, 1, 4])
+  await session.disconnect()
 })
 
 test('a blocked manual connection cannot clear another tab saved radio target', async () => {
@@ -3485,8 +3494,9 @@ test('a blocked manual connection cannot clear another tab saved radio target', 
 
 test('cancelling refresh restore coordinates clearing without erasing another tab saved target', async () => {
   const target = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
+    version: 1, transport: 'bluetooth', publicKey: 'ab'.repeat(32), deviceId: 'fixture-radio',
   }
+  const device = Object.assign(new EventTarget(), { id: target.deviceId })
   let saved = target
   let clears = 0
   const persistence = {
@@ -3503,10 +3513,10 @@ test('cancelling refresh restore coordinates clearing without erasing another ta
         return callback(null)
       },
     },
-    environment: {
+    bluetoothEnvironment: {
       secureContext: true,
-      serial: {
-        getPorts: () => new Promise((resolve) => { releaseEnumeration = () => resolve([workingPort()]) }),
+      bluetooth: {
+        getDevices: () => new Promise((resolve) => { releaseEnumeration = () => resolve([device]) }),
       },
     },
   })
@@ -3524,7 +3534,7 @@ test('cancelling refresh restore coordinates clearing without erasing another ta
   let lockRequests = 0
   const locking = sessionWith(workingPort(), 1000, {
     connectionPersistence: persistence,
-    environment: { secureContext: true, serial: { getPorts: async () => [workingPort()] } },
+    bluetoothEnvironment: { secureContext: true, bluetooth: { getDevices: async () => [device] } },
     locks: {
       async request(_name, _options, callback) {
         lockRequests++
@@ -3551,8 +3561,9 @@ test('cancelling refresh restore coordinates clearing without erasing another ta
 
 test('cancelling refresh restore clears its saved target when session ownership is available', async () => {
   let saved = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
+    version: 1, transport: 'bluetooth', publicKey: 'ab'.repeat(32), deviceId: 'fixture-radio',
   }
+  const device = Object.assign(new EventTarget(), { id: saved.deviceId })
   let clears = 0
   let releaseEnumeration
   const session = sessionWith(workingPort(), 1000, {
@@ -3562,10 +3573,10 @@ test('cancelling refresh restore clears its saved target when session ownership 
       clear: () => { clears++; saved = null },
     },
     locks: fixtureLocks(),
-    environment: {
+    bluetoothEnvironment: {
       secureContext: true,
-      serial: {
-        getPorts: () => new Promise((resolve) => { releaseEnumeration = () => resolve([workingPort()]) }),
+      bluetooth: {
+        getDevices: () => new Promise((resolve) => { releaseEnumeration = () => resolve([device]) }),
       },
     },
   })

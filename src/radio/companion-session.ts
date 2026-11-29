@@ -1735,36 +1735,13 @@ export class CompanionSession {
 
   private async restoreConnection(target: CompanionConnectionTarget): Promise<SelectedTransport> {
     if (target.transport === 'usb') {
-      const serial = (this.environment ?? browserSerialEnvironment()).serial
-      if (!serial?.getPorts) {
-        throw new CompanionError(
-          'reconnect-failed', 'This browser cannot restore the saved USB radio. Use Connect USB to reconnect.',
-        )
-      }
-      let ports: CompanionSerialPort[]
-      try {
-        ports = await serial.getPorts()
-      } catch (cause) {
-        throw new CompanionError(
-          'reconnect-failed', 'Could not access previously authorized USB radios. Use Connect USB to reconnect.',
-          { cause },
-        )
-      }
-      const matches = ports.filter((port) => {
-        const info = port.getInfo?.()
-        return info?.usbVendorId === target.vendorId && info.usbProductId === target.productId
-      })
-      if (matches.length === 0) {
-        throw new CompanionError(
-          'reconnect-failed', 'The saved USB radio is unavailable or its permission was revoked. Use Connect USB to reconnect.',
-        )
-      }
-      if (matches.length > 1) {
-        throw new CompanionError(
-          'identity', 'Multiple matching USB radios are authorized. Use Connect USB to choose the correct radio.',
-        )
-      }
-      return { kind: 'usb', device: matches[0] }
+      // Reopening a previously authorized Web Serial port can toggle DTR/RTS
+      // and reset some USB serial companions. Web Serial exposes no pre-open
+      // signal option, so a refresh must require an explicit user connection.
+      throw new CompanionError(
+        'reconnect-failed',
+        'Automatic USB restoration is unavailable because reopening a serial port may reset the radio. Use Connect USB to reconnect.',
+      )
     }
     const bluetooth = (this.bluetoothEnvironment ?? browserBluetoothEnvironment()).bluetooth
     if (!bluetooth?.getDevices) {
