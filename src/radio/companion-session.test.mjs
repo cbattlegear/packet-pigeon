@@ -3562,6 +3562,47 @@ test('automatic USB readiness probes are bounded and cannot proceed to app start
   await session.disconnect()
 })
 
+test('a hung readiness write fails on its deadline and retains transport ownership', async () => {
+  const target = {
+    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
+  }
+  const never = new Promise(() => {})
+  const port = workingPort()
+  port.writable = new WritableStream({
+    write: (packet) => {
+      port.commands.push([...packet.slice(3)])
+      return never
+    },
+    abort: () => never,
+  })
+  let owned = false
+  const locks = {
+    async request(_name, _options, callback) {
+      if (owned) return callback(null)
+      owned = true
+      try { return await callback({}) }
+      finally { owned = false }
+    },
+  }
+  const session = new CompanionSession({
+    environment: { secureContext: true, serial: { getPorts: async () => [port] } },
+    locks,
+    timeoutMs: 20,
+    serialReadinessRetryDelays: [0],
+    connectionPersistence: { load: () => target, save: () => {}, clear: () => {} },
+  })
+  await Promise.race([
+    session.restore(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Restore write deadline did not fire')), 500)),
+  ])
+  await waitFor(() => session.getSnapshot().phase === 'error')
+  assert.equal(session.getSnapshot().error.code, 'cleanup-failed')
+  assert.match(session.getSnapshot().error.message, /Reload/)
+  assert.deepEqual(port.commands.map(([code]) => code), [22])
+  assert.equal(port.closed, false)
+  assert.equal(owned, true)
+})
+
 test('a blocked manual connection cannot clear another tab saved radio target', async () => {
   let clears = 0
   const port = workingPort()

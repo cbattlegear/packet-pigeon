@@ -166,9 +166,18 @@ export class SerialLink {
     return new Promise((resolve, reject) => {
       let attempt = 0
       let timer: ReturnType<typeof setTimeout>
+      let writeTimer: ReturnType<typeof setTimeout>
+      let writing = false
+      let result: { value: T } | undefined
       const clear = () => {
         clearTimeout(timer)
+        clearTimeout(writeTimer)
         this.pending = undefined
+      }
+      const complete = () => {
+        if (!result || writing || this.pending !== pending) return
+        clear()
+        resolve(result.value)
       }
       const pending: PendingCommand = {
         reject: (error) => {
@@ -177,11 +186,11 @@ export class SerialLink {
         },
         receive: (frame) => {
           try {
-            const result = receive(frame)
-            if (!result || this.pending !== pending) return
+            const decoded = receive(frame)
+            if (!decoded || this.pending !== pending || result) return
+            result = decoded
             this.ignoredResponseCodes.add(frame[0])
-            clear()
-            resolve(result.value)
+            complete()
           } catch (error) {
             this.fail(error instanceof CompanionError ? error :
               new CompanionError('protocol', 'Could not decode the companion readiness response.', { cause: error }))
@@ -197,8 +206,20 @@ export class SerialLink {
       }
       const writeAttempt = () => {
         if (this.pending !== pending) return
+        writing = true
+        writeTimer = setTimeout(() => {
+          this.fail(new CompanionError(
+            'timeout', `Readiness command ${command[0]} write did not finish within the request deadline.`,
+          ))
+        }, this.timeoutMs)
         void this.writer.write(packet).then(() => {
+          writing = false
+          clearTimeout(writeTimer)
           if (this.pending !== pending) return
+          if (result) {
+            complete()
+            return
+          }
           if (attempt < retryDelays.length - 1) {
             attempt++
             timer = setTimeout(writeAttempt, retryDelays[attempt])
@@ -235,8 +256,22 @@ export class SerialLink {
   }
 
   private async closeStreams() {
-    // Either stream may already be errored or released after physical removal.
-    await Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
+    // A locked Web Serial write can keep abort() pending; retain ownership on
+    // that path rather than presenting an unverified close as success.
+    const closing = Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
+    let timer: ReturnType<typeof setTimeout>
+    try {
+      await Promise.race([
+        closing,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(
+            new Error('The serial streams did not release within the close deadline.'),
+          ), this.timeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer!)
+    }
     this.writer.releaseLock()
     await this.port.close()
   }

@@ -24,6 +24,10 @@ device, Packet Pigeon still keeps the automatic connection intent: it starts a
 read-only command 22 readiness probe sequence at 0, 100, 250, 500, 1,000 and
 2,000 ms intervals. A response to that query is the evidence that firmware is
 ready; only then does Packet Pigeon send the app-start command and sync state.
+Each probe write has the same request deadline as companion commands. A writer
+that does not settle is failed at that deadline; stream release also has a
+deadline, and an unverified close retains cross-tab radio ownership rather than
+allowing another tab to open the port.
 Late duplicate capability responses are harmless because command 22 is
 read-only. No fixed timer is treated as proof of readiness.
 The current [MeshCore `ArduinoSerialInterface` reports `isConnected()` as true
