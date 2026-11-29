@@ -171,8 +171,22 @@ export class SerialLink {
   }
 
   private async closeStreams() {
-    // Either stream may already be errored or released after physical removal.
-    await Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
+    // A locked Web Serial write can keep abort() pending. Retain ownership
+    // rather than presenting an unverified close as success.
+    const closing = Promise.allSettled([this.reader.cancel(), this.writer.abort(), this.reading])
+    let timer: ReturnType<typeof setTimeout>
+    try {
+      await Promise.race([
+        closing,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(
+            new Error('The serial streams did not release within the close deadline.'),
+          ), this.timeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer!)
+    }
     this.writer.releaseLock()
     await this.port.close()
   }

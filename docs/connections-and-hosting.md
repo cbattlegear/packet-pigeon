@@ -36,8 +36,11 @@ tabs, including during retries; a second tab must wait for the owner to release
 it. Browsers without Web Locks cannot connect safely. Other applications and
 older versions of Packet Pigeon do not participate in this coordination.
 If the port cannot be released, the owning tab keeps the lock and disables
-reconnection until it is reloaded. If the browser or OS still holds the port,
-close the tab or unplug the device before trying again.
+reconnection until it is reloaded. Serial stream release is bounded; if a
+write or abort remains stuck past the request deadline, Packet Pigeon reports a
+cleanup failure and retains ownership rather than claiming the port was closed.
+If the browser or OS still holds the port, close the tab or unplug the device
+before trying again.
 Mocked transport tests verify that refresh never calls `getPorts()`/`open()` or
 sends command 22, and that explicit connections wait for port open completion
 before handshake. Physical USB reopen behavior has not been tested. A reboot
