@@ -72,15 +72,12 @@ export function conversations(data: RadioData, inMemoryDraftIds: readonly string
     if (!isBlockedChannelMessage(message, blockedSenders)) conversation.messages.push(message)
   }
   for (const conversation of byId.values()) {
-    conversation.messages.sort((first, second) => {
-      const time = (message: StoredMessage) => message.timestamp !== null && Number.isFinite(message.timestamp)
-        ? message.timestamp : Infinity
-      return time(first) - time(second) || 0
-    })
+    const time = (message: StoredMessage) => messageTimelineTime(message) ?? Infinity
+    conversation.messages.sort((first, second) => time(first) - time(second) || 0)
   }
   return [...byId.values()].sort((first, second) => {
     const latest = (conversation: Conversation) => conversation.messages.reduce(
-      (latest, message) => Number.isFinite(message.timestamp) ? Math.max(latest, message.timestamp ?? 0) : latest, 0,
+      (latest, message) => Math.max(latest, messageTimelineTime(message) ?? 0), 0,
     )
     return latest(second) - latest(first) || first.title.localeCompare(second.title) || first.id.localeCompare(second.id)
   })
@@ -103,14 +100,24 @@ export function searchMessages(messages: readonly StoredMessage[], query: string
 
 export function searchChatHistory(conversations: readonly Conversation[], query: string) {
   if (!query.trim()) return []
-  const time = ({ timestamp }: StoredMessage) => timestamp !== null && Number.isFinite(timestamp) ? timestamp : -Infinity
+  const time = (message: StoredMessage) => messageTimelineTime(message) ?? -Infinity
   return conversations.flatMap((conversation) => searchMessages(conversation.messages, query)
     .map((message) => ({ conversation, message })))
     .sort((first, second) => time(second.message) - time(first.message))
 }
 
+function validTime(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8.64e15
+}
+
+export function messageTimelineTime({ timestamp, receivedAt }: StoredMessage) {
+  // Incoming radio clocks are independent. Use the browser's clock for the chat timeline.
+  if (validTime(receivedAt)) return receivedAt
+  return validTime(timestamp) ? timestamp : null
+}
+
 export function messageDay(timestamp: number | null) {
-  if (timestamp === null || !Number.isFinite(timestamp) || Math.abs(timestamp) > 8.64e15) return null
+  if (!validTime(timestamp)) return null
   const date = new Date(timestamp)
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
 }
@@ -191,8 +198,7 @@ export function unreadReceipts(messages: readonly StoredMessage[], read: Readonl
 }
 
 export function oldestUnreadReceipt(messages: readonly StoredMessage[]) {
-  const time = (message: StoredMessage) =>
-    message.timestamp !== null && Number.isFinite(message.timestamp) ? message.timestamp : Infinity
+  const time = (message: StoredMessage) => messageTimelineTime(message) ?? Infinity
   return messages.reduce<StoredMessage | undefined>((oldest, message) => (
     !oldest || time(message) < time(oldest) ? message : oldest
   ), undefined)

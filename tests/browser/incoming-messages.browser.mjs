@@ -115,7 +115,8 @@ for (const transport of ['usb', 'bluetooth']) {
             const bytes = Uint8Array.from(ack.match(/../g), (part) => parseInt(part, 16))
             const waiting = () => {
               holdEmpty = true
-              queue.push(receipt(`pong ${fixture.sends}`, timestamp + 1))
+              const senderTime = notificationOrder === 'before-send-response' ? timestamp : timestamp - 120
+              queue.push(receipt(`pong ${fixture.sends}`, senderTime))
               fixture.events.push('push:waiting')
               emit([0x83])
             }
@@ -198,15 +199,28 @@ for (const transport of ['usb', 'bluetooth']) {
       }
       await deliver()
       await page.waitForFunction(() => window.receiveFixture.emptyHeld)
-      assert.equal(await page.evaluate(async () => {
+      const savedPongs = await page.evaluate(async () => {
         const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
         const storage = await openRadioStorage()
         try {
           const data = await storage.read(radioKeyFromPublicKey('ab'.repeat(32)))
-          return data.messages.filter((message) => message.text === 'pong 1').length
+          return data.messages.filter((message) => message.text === 'pong 1')
         } finally { storage.close() }
-      }), 1)
+      })
+      assert.equal(savedPongs.length, 1)
+      const [pong] = savedPongs
       await pane.getByText('pong 1', { exact: true }).waitFor({ timeout: 1500 })
+      assert.deepEqual(await pane.locator('.chat-bubble > p').allTextContents(), ['ping', 'pong 1'])
+      const reply = pane.locator('.chat-message').filter({ hasText: 'pong 1' })
+      assert.equal(await reply.locator('time').getAttribute('datetime'), new Date(pong.receivedAt).toISOString())
+      if (transport === 'usb' && notificationOrder === 'after-ack') {
+        await reply.getByRole('button', { name: 'Message actions' }).click()
+        await page.getByRole('button', { name: 'Message details' }).click()
+        const details = page.getByRole('dialog', { name: 'Message details' })
+        assert.equal(await details.getByText('Sender time', { exact: false }).locator('time').getAttribute('datetime'),
+          new Date(pong.timestamp).toISOString())
+        await details.getByRole('button', { name: 'Close', exact: true }).click()
+      }
       const events = await page.evaluate(() => window.receiveFixture.events)
       const send = events.indexOf('write:2')
       const next = events.indexOf('write:10', send)

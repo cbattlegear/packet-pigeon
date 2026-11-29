@@ -11,6 +11,9 @@ finish. Notifications during a drain are coalesced, including a recheck if one
 arrives while the radio is reporting an empty queue. No periodic polling is used.
 Chats refreshes after each durably saved receipt, without waiting for the queue
 to finish draining or another outgoing message. This also refreshes reactions.
+The chat timeline uses the browser's send and receive times. Open **Message
+details** to see the sender's timestamp on a received message. Older cached
+messages without a receive time use their saved timestamp.
 **Sync messages** in Chats remains available for an explicit recheck or retry.
 Each receipt,
 including an unsupported or malformed response's raw bytes, is saved before

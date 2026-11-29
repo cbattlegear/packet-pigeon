@@ -18,7 +18,7 @@ import type { Coordinates } from '../map/nodes.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
 import { ShareModal } from '../sharing/ShareDialogs.tsx'
 import { contactShareLink } from '../sharing/meshcoreLinks.ts'
-import { conversations, correlateChannelObservations, matchingChannelReceipts, messageDay, messageVisibility, nodeMessageSender, oldestUnreadReceipt, receiptHopCount, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
+import { conversations, correlateChannelObservations, matchingChannelReceipts, messageDay, messageTimelineTime, messageVisibility, nodeMessageSender, oldestUnreadReceipt, receiptHopCount, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
 import type { Conversation } from './model.ts'
 import { ChatSearch } from './ChatSearch.tsx'
 import type { NamedRegion } from '../radio/channel-scope.ts'
@@ -377,11 +377,11 @@ function ConversationList({ items, selectedId, status, read, showPreviews, unrea
       {filtered.length ? (
         <ul className="chat-conversation-list">
           {filtered.map((item) => {
-            const last = item.messages.findLast((message) => message.timestamp !== null && Number.isFinite(message.timestamp))
+            const last = item.messages.findLast((message) => messageTimelineTime(message) !== null)
               ?? item.messages.at(-1)
             const unread = unreadReceipts(item.messages, read).length
-            const day = messageDay(last?.timestamp ?? null)
-            const date = day ? new Date(last!.timestamp!) : null
+            const recentTime = last ? messageTimelineTime(last) : null
+            const date = recentTime !== null ? new Date(recentTime) : null
             return (
               <li key={item.id}>
                 <button type="button" aria-current={selectedId === item.id ? 'page' : undefined}
@@ -792,14 +792,15 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
           {shown.map((message, index) => {
             const outgoing = message.outgoing || message.channelOutgoing
             const channelSend = message.channelOutgoing
-            const time = timestamp(message.timestamp, formatClock, formatTime)
+            const timelineTime = messageTimelineTime(message)
+            const time = timestamp(timelineTime, formatClock, formatTime)
             const hops = preferences.pathMetadata && message.receipt ? receiptHopCount(message.receipt.pathLength) : null
-            const day = messageDay(message.timestamp)
-            const previousDay = index ? messageDay(shown[index - 1].timestamp) : undefined
+            const day = messageDay(timelineTime)
+            const previousDay = index ? messageDay(messageTimelineTime(shown[index - 1])) : undefined
             return (
               <Fragment key={message.id}>
                 {day !== previousDay && <li className="chat-divider">
-                  {day === null ? 'Unknown date' : formatDate(new Date(message.timestamp!))}
+                  {timelineTime === null ? 'Unknown date' : formatDate(new Date(timelineTime))}
                 </li>}
                 {message.id === unreadBoundary.current && <li className="chat-divider chat-divider--unread">New messages</li>}
                 <li data-receipt-id={message.id} tabIndex={-1}
@@ -947,9 +948,13 @@ function MessageDetails({ message, matches, correlation, display, onPathMap }: {
   const { formatTime, preferences, pathNodes } = display
   const { receipt, rawHex, outgoing, channelOutgoing } = message
   const time = timestamp(message.timestamp, formatTime, formatTime)
+  const receivedTime = timestamp(message.receivedAt ?? null, formatTime, formatTime)
   const scope = channelOutgoing?.scope
   return <div className="chat-message-details">
-    {time}
+    {receivedTime ? <>
+      <p>Received {receivedTime}</p>
+      {time && <p>Sender time {time}</p>}
+    </> : time}
     {message.reaction && <>
       <p>{message.reaction.state === 'matched' ? 'Matched to a message in this conversation.'
         : message.reaction.state === 'ambiguous' ? 'Ambiguous reaction: multiple target messages match. Not counted.'
@@ -976,7 +981,7 @@ function MessageDetails({ message, matches, correlation, display, onPathMap }: {
     {correlation && <RxObservationDetails correlation={correlation} outgoing={Boolean(channelOutgoing)}
       preferences={preferences} formatTime={formatTime} pathNodes={pathNodes} onPathMap={onPathMap} />}
     {rawHex && <details><summary>Raw receipt</summary><code>{rawHex}</code></details>}
-    {!time && !receipt && !rawHex && !outgoing && !channelOutgoing && !message.region && <p>No details available.</p>}
+    {!time && !receivedTime && !receipt && !rawHex && !outgoing && !channelOutgoing && !message.region && <p>No details available.</p>}
   </div>
 }
 

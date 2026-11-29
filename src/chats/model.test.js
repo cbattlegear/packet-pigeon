@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { conversations, messageDay, messageVisibility, oldestUnreadReceipt, possibleRepeats, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
+import { conversations, messageDay, messageVisibility, oldestUnreadReceipt, possibleRepeats, receiptPathDescription, searchChatHistory, searchMessages, unreadReceipts } from './model.ts'
 
 const details = {
   type: 1, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0,
@@ -110,7 +110,7 @@ test('blocked channel names hide receipts without hiding direct or unattributed 
   assert.equal(data.messages.length, 3)
 })
 
-test('the oldest unread receipt uses the sender timestamp and skips outgoing and read entries', () => {
+test('the oldest unread receipt uses cached timestamps when receive times are unavailable', () => {
   const undated = { ...received, id: 'undated', timestamp: null }
   const oldest = { ...received, id: 'oldest', timestamp: 100000 }
   const sent = { ...received, id: 'sent', timestamp: 99000, outgoing: {} }
@@ -118,6 +118,24 @@ test('the oldest unread receipt uses the sender timestamp and skips outgoing and
   const unread = unreadReceipts([undated, received, oldest, sent, read], new Set([read.id]))
   assert.deepEqual(unread.map(({ id }) => id), [undated.id, received.id, oldest.id])
   assert.equal(oldestUnreadReceipt(unread), oldest)
+})
+
+test('orders channel activity by local send and receive time with stable ties and legacy fallback', () => {
+  const message = (id, timestamp, fields = {}) => ({
+    id, conversationId: 'channel:0', sender: '', text: `Mesh ${id}`, timestamp, ...fields,
+  })
+  const legacy = message('legacy', 90000)
+  const sent = message('sent', 200250, { channelOutgoing: { status: 'accepted' } })
+  const slowClock = message('slow', 80000, { receivedAt: 200250 })
+  const fastClock = message('fast', 800000, { receivedAt: 202250 })
+  const otherChannel = message('other', 203000, { conversationId: 'channel:1', receivedAt: Infinity })
+  const data = { contacts: [], channels: [{ index: 0, name: 'Mesh' }, { index: 1, name: 'Other' }],
+    messages: [otherChannel, legacy, sent, slowClock, fastClock], drafts: [], preferences: null }
+  const ordered = conversations(data)
+  assert.deepEqual(ordered.map(({ id }) => id), ['channel:1', 'channel:0'])
+  assert.deepEqual(ordered[1].messages.map(({ id }) => id), ['legacy', 'sent', 'slow', 'fast'])
+  assert.equal(oldestUnreadReceipt(unreadReceipts(ordered[1].messages, new Set())), legacy)
+  assert.deepEqual(searchChatHistory(ordered, 'mesh').map(({ message }) => message.id), ['other', 'fast', 'sent', 'slow', 'legacy'])
 })
 
 test('orders cached history by time and searches without modifying receipts', () => {
