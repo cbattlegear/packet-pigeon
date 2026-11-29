@@ -17,6 +17,11 @@
   overflow-wrap: anywhere;
 }
 
+.device-summary dt { color: var(--muted); font-size: 0.875rem; }
+.device-summary dd { font-weight: 650; }
+.device-settings .device-form > fieldset { background: var(--surface); }
+.device-settings .device-form { gap: 16px; }
+
 .device-settings :is(.device-actions, .device-form) button {
   justify-self: start;
 }
@@ -39,12 +44,21 @@
   min-width: 0;
   max-width: 100%;
   padding: 7px 9px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  min-height: 38px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
   background: var(--surface);
   color: inherit;
   font: inherit;
 }
+
+.device-settings .device-form > .device-actions > button[type='submit'] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.device-settings > details { padding-block: 12px; border-block: 1px solid var(--border); }
 
 .device-settings :is(summary, button:not(:disabled)) {
   cursor: pointer;

@@ -718,15 +718,18 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
     sendChoice(command)
   }
 
-  return <details ref={panel}>
+  return <details className="repeater-cli" ref={panel}>
     <summary>Administrator CLI</summary>
-    <p>Choose a supported query or confirmed management action. Commands are never retried automatically.
-      Replies sync automatically with other messages while connected; history here lasts while this repeater stays selected.</p>
-    <p>Companion firmware v1.11 and earlier may cause CLI commands to be ignored. Upgrade the companion firmware if commands do not receive replies.</p>
-    <p>Reply tags help match responses, but a delayed reply from an earlier browser session can still be mistaken for a new one.</p>
-    <p>Enter a supported read-only query such as <code>get freq</code> or <code>region get #North</code>.
-      This is not an unrestricted console: use the management controls for changes, and do not enter passwords or private keys.
-      The field clears on submission; synced replies are saved with messages.</p>
+    <details className="cli-help">
+      <summary>About repeater commands</summary>
+      <p>Choose a supported query or confirmed management action. Commands are never retried automatically.
+        Replies sync automatically with other messages while connected; history here lasts while this repeater stays selected.</p>
+      <p>Companion firmware v1.11 and earlier may cause CLI commands to be ignored. Upgrade the companion firmware if commands do not receive replies.</p>
+      <p>Reply tags help match responses, but a delayed reply from an earlier browser session can still be mistaken for a new one.</p>
+      <p>Enter a supported read-only query such as <code>get freq</code> or <code>region get #North</code>.
+        This is not an unrestricted console: use the management controls for changes, and do not enter passwords or private keys.
+        The field clears on submission; synced replies are saved with messages.</p>
+    </details>
     <form className="contact-actions" onSubmit={submitQuery}>
       <label>Read-only CLI query
         <input ref={queryInput} type="text" autoComplete="off" spellCheck={false} required
@@ -734,18 +737,18 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
       </label>
       <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Send read-only query</button>
     </form>
-    <label>Search CLI commands, forms, and history
+    <label className="cli-search">Search CLI commands, forms, and history
       <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
     </label>
     {choices.length > 0 ? <ul className="repeater-cli-choices" aria-label="Available CLI commands">
       {choices.map((item) => <li key={item.command}>
         <button type="button" aria-pressed={selected === item.command} disabled={!ready || busy || pending}
-          onClick={() => setSelected(item.command)}><code>{item.command}</code> — {item.description}</button>
+          onClick={() => setSelected(item.command)}><code>{item.command}</code><span> — {item.description}</span></button>
       </li>)}
     </ul> : <p>No command choices match.</p>}
     {matchingForms.length > 0 && <>
-      <p>Matching management forms</p>
-      <ul className="repeater-cli-choices" aria-label="Matching management forms">
+      <h4>Matching management forms</h4>
+      <ul className="repeater-cli-choices cli-matching-forms" aria-label="Matching management forms">
         {matchingForms.map(([id, form]) => <li key={id}>
           <button type="button" onClick={() => {
             const section = panel.current?.querySelector<HTMLDetailsElement>(`details[data-cli-section="${id}"]`)
@@ -781,7 +784,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
     {selected === 'get adc.multiplier' && <p>In v1.14.1, a supported query returns the board-reported multiplier to three decimals,
       not whether it is the default or an override. Board and firmware support varies.</p>}
     {selected === 'discover.neighbors' && action && 'warning' in action && <p>{action.warning}</p>}
-    <div className="contact-actions">
+    <div className="contact-actions cli-command-actions">
       <button type="button" disabled={!action || !ready || busy || pending || syncStatus.syncing} onClick={() => {
         if (action) sendChoice(action)
       }}>
@@ -791,8 +794,132 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         setSyncRequested(true)
         void messageSync.sync()
       }}>Sync messages for replies</button>
+    </div>
+    {pending && <p role="status">Sending to the radio…</p>}
+    {syncRequested && syncStatus.error && <p role="alert">{syncStatus.error}</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="cli-history-heading">
+      <h4>CLI history</h4>
       <button type="button" disabled={!history.length || pending} onClick={() => setHistory([])}>Clear CLI history</button>
     </div>
+    {history.length > 0 && <p>Sending a read-only query again creates a new request over the mesh.
+      An earlier request or reply may still arrive; replies sync automatically while connected.</p>}
+    {!history.length ? <p>No commands sent in this view.</p> : !matchingHistory.length ? <p>No history matches.</p> :
+      <ol className="repeater-cli-history">
+        {[...matchingHistory].reverse().map((item) => <li key={item.tag}>
+          <strong><code>{item.command}</code></strong>
+          <span> · {item.unconfirmed ? 'Send unconfirmed' : `Accepted by radio (${item.route})`}</span>
+          {isRepeaterCliQuery(item.command) && <div>
+            <button type="button" disabled={!ready || busy || pending || syncStatus.syncing}
+              onClick={() => void send(item.command, item.description, false)}
+              aria-label={`Repeat query: ${item.command}`}>Repeat query</button>
+          </div>}
+          {item.reply !== null ? <pre>{item.reply.text || '(empty reply)'}</pre> :
+            <p>{now >= item.deadline ? 'No reply synced before the deadline. It may still arrive.' :
+              'Waiting for a reply. Messages sync automatically while connected.'}</p>}
+          {item.command === 'get public.key' && item.reply !== null &&
+            <p className="contact-status">
+              {{ match: 'Reported key matches the saved contact.', mismatch: 'Reported key differs from the saved contact.',
+                unrecognized: 'Unrecognized public-key reply; it cannot be compared.' }[compareRepeaterPublicKey(item.reply.text, contactKey)]}
+              {' '}A match alone does not prove identity; replies can be delayed or misattributed.
+            </p>}
+          {item.command === 'get role' && item.reply !== null &&
+            <p className="contact-status">This is the reported firmware role, not your access level. Firmware support varies.</p>}
+          {item.command === 'get bootloader.ver' && item.reply !== null &&
+            <p className="contact-status">{bootloaderDiagnosticHelp}</p>}
+          {item.command === 'get radio' && item.reply !== null &&
+            <p className="contact-status">This reports preferences, not active radio settings or proof of persistence.
+              In v1.14.1 frequency uses floating-point precision and bandwidth is rounded to three decimals.</p>}
+          {item.command === 'get freq' && item.reply !== null &&
+            <p className="contact-status">This reports a frequency preference, not the active frequency or proof of persistence.
+              In v1.14.1 the value uses floating-point precision; firmware support varies.</p>}
+          {item.command.startsWith('set radio ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove persistence or successful application. Read preferences separately;
+              they can apply on reboot or when a temporary radio override expires, and a delayed change may arrive after a later change.</p>}
+          {item.command.startsWith('tempradio ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove the override applied or that settings will be restored.
+              Expiry uses then-current preferences, not necessarily the previous active settings.</p>}
+          {powerDiagnosticHelp(item.command) && item.reply !== null &&
+            <p className="contact-status">{powerDiagnosticHelp(item.command)} Firmware and hardware support vary; replies may be delayed.</p>}
+          {bridgeDiagnosticHelp(item.command) && item.reply !== null &&
+            <p className="contact-status">{bridgeDiagnosticHelp(item.command)} Firmware and build support vary; replies may be delayed or unsupported.</p>}
+          {item.command.startsWith('set bridge.enabled ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove the bridge is working, stopped, or saved. Read the preference separately;
+              a delayed command may still change it later.</p>}
+          {item.command.startsWith('set bridge.source ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove packets were bridged or the setting was saved. Read the preference separately;
+              a delayed command may still change it later.</p>}
+          {item.command.startsWith('set bridge.delay ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove actual timing or persistence. Read the preference separately;
+              a delayed command may still change it later.</p>}
+          {item.command.startsWith('set bridge.channel ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove the channel was applied, a peer is connected, or the setting was saved.
+              Read the preference separately; a delayed command may still change it later.</p>}
+          {item.command.startsWith('set bridge.baud ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove the interface or peer is working or the setting was saved.
+              Read the preference separately; a delayed command may still change it later.</p>}
+          {item.command.startsWith('sensor set gps_interval ') && item.reply !== null &&
+            <p className="contact-status">A reply does not prove a receiver, fix or actual update timing. This temporary
+              setting cannot be read back on v1.14.1; a delayed command may still change it later.</p>}
+          {item.command === 'sensor get gps' && item.reply !== null &&
+            <p className="contact-status">This is a reported activity setting, not proof of a current fix, receiver power state, or persistence.
+              In v1.14.1, 1 means active and 0 inactive. A null or unsupported reply does not establish hardware support. Firmware and hardware support vary.</p>}
+          {(item.command === 'gps on' || item.command === 'gps off') && item.reply !== null &&
+            <p className="contact-status">An ok reply does not prove a fix, hardware state, or persistence. Request the GPS activity setting separately.</p>}
+          {item.command === 'gps sync' && item.reply !== null &&
+            <p className="contact-status">An ok reply does not prove a fix or clock change. Read the clock separately; it may still change later.</p>}
+          {item.command === 'gps setloc' && item.reply !== null &&
+            <p className="contact-status">An ok reply does not prove a valid fix or persistence. Read both stored coordinates separately; firmware support varies.</p>}
+          {item.command === 'clear stats' && item.reply !== null &&
+            <p className="contact-status">An OK reply does not verify every effect. Request status separately; counters can increase immediately.</p>}
+          {item.command.startsWith('log ') && item.reply !== null &&
+            <p className="contact-status">A reply does not verify the current logging state, saved records, or successful erasure.
+              A delayed command may still change the log later.</p>}
+          {item.command === 'get adc.multiplier' && item.reply !== null &&
+            <p className="contact-status">A read-back does not prove accurate voltage or persistence. In v1.14.1 it is rounded and does not identify a default or override.</p>}
+          {item.command.startsWith('set adc.multiplier ') && item.reply !== null &&
+            <p className="contact-status">An OK reply does not prove accurate voltage or persistence. Read the multiplier and battery status separately.</p>}
+          {item.command === 'region' && item.reply !== null &&
+            <p className="contact-status">The region tree may be truncated without an indication; it is not a complete inventory.
+              F marks flood permission, ^ marks the home region, and * is the unscoped wildcard.</p>}
+          {item.command.startsWith('region get ') && item.reply !== null &&
+            <p className="contact-status">Firmware may match a prefix to a different region. Compare the returned name.</p>}
+          {(item.command === 'region list allowed' || item.command === 'region list denied') && item.reply !== null &&
+            <p className="contact-status">This flag snapshot may omit names without warning and can become stale.
+              A leading # is omitted; flood permission does not guarantee forwarding.</p>}
+          {item.command === 'powersaving' && item.reply !== null &&
+            <p className="contact-status">An on reply reports the preference, not actual sleep; behavior depends on the board and firmware.</p>}
+          {item.command === 'get radio.rxgain' && item.reply !== null &&
+            <p className="contact-status">An on/off reply reports the current preference, not the applied radio setting or successful persistence.
+              Some unsupported builds return radio parameters instead of a gain result.</p>}
+          {item.command === 'get rxdelay' && item.reply !== null &&
+            <p className="contact-status">A read-back reports the preference, not measured delay or successful persistence.</p>}
+          {item.command === 'get agc.reset.interval' && item.reply !== null &&
+            <p className="contact-status">A numeric read-back reports the preference, not whether a reset occurred or the preference was saved.</p>}
+          {item.command === 'get int.thresh' && item.reply !== null &&
+            <p className="contact-status">A numeric read-back reports the preference, not whether interference detection worked or the preference was saved.</p>}
+          {item.command === 'get multi.acks' && item.reply !== null &&
+            <p className="contact-status">A numeric read-back reports the preference, not whether ACKs were sent or the preference was saved.</p>}
+          {item.command === 'discover.neighbors' && item.reply !== null &&
+            <p className="contact-status">An OK reply does not prove a broadcast occurred or that any neighbors replied.
+              Discovery responses are unauthenticated and do not prove identity. Wait up to 60 seconds, then request neighbors
+              separately; old entries may remain and the list can be incomplete.</p>}
+          {item.command.startsWith('neighbor.remove ') && item.reply !== null &&
+            <p className="contact-status">An OK reply does not prove an entry matched. The neighbor can reappear;
+              older snapshots and maps remain stale, and a new neighbor list can be incomplete.</p>}
+          {item.command.startsWith('setperm ') && item.command.endsWith(' 0') && item.reply !== null &&
+            <p className="contact-status">An OK reply does not verify persistence. Firmware v1.14.1 may misdirect the reply,
+              and absence from the access list does not prove removal.</p>}
+          {item.command.startsWith('setperm ') && !item.command.endsWith(' 0') && item.reply !== null &&
+            <p className="contact-status">An OK reply does not verify persistence. Adding an entry to a full table can evict
+              another client, including an administrator; the access list can omit entries.</p>}
+          {item.command === 'neighbors' && item.reply !== null &&
+            <NeighborReport reply={item.reply.text} syncedAt={item.reply.syncedAt} name={name} repeaterPosition={repeaterPosition}
+              nodes={neighborNodes} onMap={onMap} />}
+        </li>)}
+      </ol>}
+    <h4 className="cli-management">Management forms</h4>
+    <h5 className="cli-form-heading">Network and timing</h5>
     <details data-cli-section="clock">
       <summary>{managementForms.clock.title}</summary>
       <p>{repeaterClockWarning} This sends the entered time, not the browser or connected radio's clock.</p>
@@ -1044,6 +1171,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set receive-delay base</button>
       </form>
     </details>
+    <h5 className="cli-form-heading">Radio parameters</h5>
     <details data-cli-section="batteryCalibration">
       <summary>{managementForms.batteryCalibration.title}</summary>
       <p>{repeaterAdcMultiplierSafety}</p>
@@ -1217,6 +1345,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         ))}
       </div>
     </details>
+    <h5 className="cli-form-heading">Logging and bridging</h5>
     <details data-cli-section="packetLog">
       <summary>{managementForms.packetLog.title}</summary>
       <p>These actions send separate commands and require confirmation. On repeater v1.14.1 the log stores packet metadata
@@ -1324,6 +1453,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set RS-232 bridge baud rate</button>
       </form>
     </details>
+    <h5 className="cli-form-heading">Advertisement schedule</h5>
     <details data-cli-section="advertInterval">
       <summary>{managementForms.advertInterval.title}</summary>
       <p>Changing an interval affects future transmissions. Use 0 to disable. Local intervals are even minutes
@@ -1347,6 +1477,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set interval</button>
       </form>
     </details>
+    <h5 className="cli-form-heading">Access and passwords</h5>
     <details data-cli-section="removeAccess">
       <summary>{managementForms.removeAccess.title}</summary>
       <p>Enter the client's full 64-character hexadecimal public key, not the six-byte prefix shown by access-list inspection.
@@ -1421,6 +1552,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set guest password</button>
       </form>
     </details>
+    <h5 className="cli-form-heading">Identity and location</h5>
     <details data-cli-section="name">
       <summary>{managementForms.name.title}</summary>
       <p>The field starts empty. Read the stored name first; this does not change the public key or send an advertisement.
@@ -1539,126 +1671,6 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set longitude</button>
       </form>
     </details>
-    {pending && <p role="status">Sending to the radio…</p>}
-    {syncRequested && syncStatus.error && <p role="alert">{syncStatus.error}</p>}
-    {error && <p role="alert">{error}</p>}
-    <h4>CLI history</h4>
-    {history.length > 0 && <p>Sending a read-only query again creates a new request over the mesh.
-      An earlier request or reply may still arrive; replies sync automatically while connected.</p>}
-    {!history.length ? <p>No commands sent in this view.</p> : !matchingHistory.length ? <p>No history matches.</p> :
-      <ol className="repeater-cli-history">
-        {[...matchingHistory].reverse().map((item) => <li key={item.tag}>
-          <strong><code>{item.command}</code></strong>
-          <span> · {item.unconfirmed ? 'Send unconfirmed' : `Accepted by radio (${item.route})`}</span>
-          {isRepeaterCliQuery(item.command) && <div>
-            <button type="button" disabled={!ready || busy || pending || syncStatus.syncing}
-              onClick={() => void send(item.command, item.description, false)}
-              aria-label={`Repeat query: ${item.command}`}>Repeat query</button>
-          </div>}
-          {item.reply !== null ? <pre>{item.reply.text || '(empty reply)'}</pre> :
-            <p>{now >= item.deadline ? 'No reply synced before the deadline. It may still arrive.' :
-              'Waiting for a reply. Messages sync automatically while connected.'}</p>}
-          {item.command === 'get public.key' && item.reply !== null &&
-            <p className="contact-status">
-              {{ match: 'Reported key matches the saved contact.', mismatch: 'Reported key differs from the saved contact.',
-                unrecognized: 'Unrecognized public-key reply; it cannot be compared.' }[compareRepeaterPublicKey(item.reply.text, contactKey)]}
-              {' '}A match alone does not prove identity; replies can be delayed or misattributed.
-            </p>}
-          {item.command === 'get role' && item.reply !== null &&
-            <p className="contact-status">This is the reported firmware role, not your access level. Firmware support varies.</p>}
-          {item.command === 'get bootloader.ver' && item.reply !== null &&
-            <p className="contact-status">{bootloaderDiagnosticHelp}</p>}
-          {item.command === 'get radio' && item.reply !== null &&
-            <p className="contact-status">This reports preferences, not active radio settings or proof of persistence.
-              In v1.14.1 frequency uses floating-point precision and bandwidth is rounded to three decimals.</p>}
-          {item.command === 'get freq' && item.reply !== null &&
-            <p className="contact-status">This reports a frequency preference, not the active frequency or proof of persistence.
-              In v1.14.1 the value uses floating-point precision; firmware support varies.</p>}
-          {item.command.startsWith('set radio ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove persistence or successful application. Read preferences separately;
-              they can apply on reboot or when a temporary radio override expires, and a delayed change may arrive after a later change.</p>}
-          {item.command.startsWith('tempradio ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove the override applied or that settings will be restored.
-              Expiry uses then-current preferences, not necessarily the previous active settings.</p>}
-          {powerDiagnosticHelp(item.command) && item.reply !== null &&
-            <p className="contact-status">{powerDiagnosticHelp(item.command)} Firmware and hardware support vary; replies may be delayed.</p>}
-          {bridgeDiagnosticHelp(item.command) && item.reply !== null &&
-            <p className="contact-status">{bridgeDiagnosticHelp(item.command)} Firmware and build support vary; replies may be delayed or unsupported.</p>}
-          {item.command.startsWith('set bridge.enabled ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove the bridge is working, stopped, or saved. Read the preference separately;
-              a delayed command may still change it later.</p>}
-          {item.command.startsWith('set bridge.source ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove packets were bridged or the setting was saved. Read the preference separately;
-              a delayed command may still change it later.</p>}
-          {item.command.startsWith('set bridge.delay ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove actual timing or persistence. Read the preference separately;
-              a delayed command may still change it later.</p>}
-          {item.command.startsWith('set bridge.channel ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove the channel was applied, a peer is connected, or the setting was saved.
-              Read the preference separately; a delayed command may still change it later.</p>}
-          {item.command.startsWith('set bridge.baud ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove the interface or peer is working or the setting was saved.
-              Read the preference separately; a delayed command may still change it later.</p>}
-          {item.command.startsWith('sensor set gps_interval ') && item.reply !== null &&
-            <p className="contact-status">A reply does not prove a receiver, fix or actual update timing. This temporary
-              setting cannot be read back on v1.14.1; a delayed command may still change it later.</p>}
-          {item.command === 'sensor get gps' && item.reply !== null &&
-            <p className="contact-status">This is a reported activity setting, not proof of a current fix, receiver power state, or persistence.
-              In v1.14.1, 1 means active and 0 inactive. A null or unsupported reply does not establish hardware support. Firmware and hardware support vary.</p>}
-          {(item.command === 'gps on' || item.command === 'gps off') && item.reply !== null &&
-            <p className="contact-status">An ok reply does not prove a fix, hardware state, or persistence. Request the GPS activity setting separately.</p>}
-          {item.command === 'gps sync' && item.reply !== null &&
-            <p className="contact-status">An ok reply does not prove a fix or clock change. Read the clock separately; it may still change later.</p>}
-          {item.command === 'gps setloc' && item.reply !== null &&
-            <p className="contact-status">An ok reply does not prove a valid fix or persistence. Read both stored coordinates separately; firmware support varies.</p>}
-          {item.command === 'clear stats' && item.reply !== null &&
-            <p className="contact-status">An OK reply does not verify every effect. Request status separately; counters can increase immediately.</p>}
-          {item.command.startsWith('log ') && item.reply !== null &&
-            <p className="contact-status">A reply does not verify the current logging state, saved records, or successful erasure.
-              A delayed command may still change the log later.</p>}
-          {item.command === 'get adc.multiplier' && item.reply !== null &&
-            <p className="contact-status">A read-back does not prove accurate voltage or persistence. In v1.14.1 it is rounded and does not identify a default or override.</p>}
-          {item.command.startsWith('set adc.multiplier ') && item.reply !== null &&
-            <p className="contact-status">An OK reply does not prove accurate voltage or persistence. Read the multiplier and battery status separately.</p>}
-          {item.command === 'region' && item.reply !== null &&
-            <p className="contact-status">The region tree may be truncated without an indication; it is not a complete inventory.
-              F marks flood permission, ^ marks the home region, and * is the unscoped wildcard.</p>}
-          {item.command.startsWith('region get ') && item.reply !== null &&
-            <p className="contact-status">Firmware may match a prefix to a different region. Compare the returned name.</p>}
-          {(item.command === 'region list allowed' || item.command === 'region list denied') && item.reply !== null &&
-            <p className="contact-status">This flag snapshot may omit names without warning and can become stale.
-              A leading # is omitted; flood permission does not guarantee forwarding.</p>}
-          {item.command === 'powersaving' && item.reply !== null &&
-            <p className="contact-status">An on reply reports the preference, not actual sleep; behavior depends on the board and firmware.</p>}
-          {item.command === 'get radio.rxgain' && item.reply !== null &&
-            <p className="contact-status">An on/off reply reports the current preference, not the applied radio setting or successful persistence.
-              Some unsupported builds return radio parameters instead of a gain result.</p>}
-          {item.command === 'get rxdelay' && item.reply !== null &&
-            <p className="contact-status">A read-back reports the preference, not measured delay or successful persistence.</p>}
-          {item.command === 'get agc.reset.interval' && item.reply !== null &&
-            <p className="contact-status">A numeric read-back reports the preference, not whether a reset occurred or the preference was saved.</p>}
-          {item.command === 'get int.thresh' && item.reply !== null &&
-            <p className="contact-status">A numeric read-back reports the preference, not whether interference detection worked or the preference was saved.</p>}
-          {item.command === 'get multi.acks' && item.reply !== null &&
-            <p className="contact-status">A numeric read-back reports the preference, not whether ACKs were sent or the preference was saved.</p>}
-          {item.command === 'discover.neighbors' && item.reply !== null &&
-            <p className="contact-status">An OK reply does not prove a broadcast occurred or that any neighbors replied.
-              Discovery responses are unauthenticated and do not prove identity. Wait up to 60 seconds, then request neighbors
-              separately; old entries may remain and the list can be incomplete.</p>}
-          {item.command.startsWith('neighbor.remove ') && item.reply !== null &&
-            <p className="contact-status">An OK reply does not prove an entry matched. The neighbor can reappear;
-              older snapshots and maps remain stale, and a new neighbor list can be incomplete.</p>}
-          {item.command.startsWith('setperm ') && item.command.endsWith(' 0') && item.reply !== null &&
-            <p className="contact-status">An OK reply does not verify persistence. Firmware v1.14.1 may misdirect the reply,
-              and absence from the access list does not prove removal.</p>}
-          {item.command.startsWith('setperm ') && !item.command.endsWith(' 0') && item.reply !== null &&
-            <p className="contact-status">An OK reply does not verify persistence. Adding an entry to a full table can evict
-              another client, including an administrator; the access list can omit entries.</p>}
-          {item.command === 'neighbors' && item.reply !== null &&
-            <NeighborReport reply={item.reply.text} syncedAt={item.reply.syncedAt} name={name} repeaterPosition={repeaterPosition}
-              nodes={neighborNodes} onMap={onMap} />}
-        </li>)}
-      </ol>}
   </details>
 }
 

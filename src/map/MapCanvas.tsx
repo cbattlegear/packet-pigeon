@@ -239,7 +239,8 @@ export function MapCanvas({
   return (
     <div
       ref={container}
-      className={picking ? 'node-map node-map-picking' : 'node-map'}
+      className="node-map"
+      data-picking={picking || undefined}
       role="region"
       aria-label="Node and terrain map"
     />
