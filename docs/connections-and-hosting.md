@@ -10,26 +10,29 @@ cache errors. After an unexpected disconnect, the same tab retries the
 previously authorized port with delays of 1, 2, 4, 8 and 16 seconds. The
 radio's full public key is checked before syncing. A successful identifiable
 USB connection also saves its radio public key and USB vendor/product IDs in
-browser storage. On a later page load, Packet Pigeon reads that saved target but
-does **not** ask for or reopen a previously authorized USB port:
-during refresh restoration: some USB-serial devices treat DTR/RTS transitions
-from `SerialPort.open()`/close as a hardware reset. Web Serial offers no
-pre-open signal configuration, so silently reopening an enumerated port cannot
-guarantee that the radio will not reboot. The shell keeps the saved radio
-descriptor and asks the user to choose **Connect USB** instead. The explicit
-chooser and port open happen under user control; command 22 is then sent only
-after `open()` resolves and the serial streams are available. That handshake
-command is a read-only device capability query and contains no reboot or
-bootloader instruction.
+browser storage. On a later page load, Packet Pigeon reads that saved target and
+uses `getPorts()` to find one exact descriptor match. It opens that authorized
+port without invoking the chooser, then immediately sets DTR and RTS to their safe,
+deasserted state (`dataTerminalReady: false`, `requestToSend: false`) after
+`open()` resolves. MeshCore companion clients use that state to avoid reset
+circuits; hardware flow control stays off. The Web Serial API exposes these
+signals only through `setSignals()` after `open()`; they are not part of the
+open options. Packet Pigeon waits 1,250 ms for the
+serial/firmware link to settle before constructing the companion reader and
+sending command 22. That read-only capability query therefore cannot arrive
+while the port is opening or the radio is booting, and contains no reboot or
+bootloader instruction. If a browser cannot expose `setSignals()` for the
+saved port, automatic restoration stops before opening it and reports that a
+current Web Serial browser is required.
 Choosing a different transport or device replaces that saved target; choosing a
 device without stable browser identifiers disables refresh restoration for it.
 Manual USB connection still checks the reported full radio public key before
 syncing state. A missing port, revoked permission, failed identity check, or
 exhausted retry requires manual recovery.
-**Disconnect** cancels recovery and clears the saved refresh target. Refresh
-restoration remains explicit for USB. Bluetooth restoration still depends on
-browser permission to enumerate the authorized device. The public-key handshake
-is not cryptographic authentication.
+**Disconnect** cancels recovery and clears the saved refresh target. USB and
+Bluetooth restoration still depend on browser permission to enumerate the
+authorized device; USB additionally requires control-signal support. The
+public-key handshake is not cryptographic authentication.
 
 Web Locks reserve one USB session per origin across cooperating Packet Pigeon
 tabs, including during retries; a second tab must wait for the owner to release
@@ -38,13 +41,17 @@ older versions of Packet Pigeon do not participate in this coordination.
 If the port cannot be released, the owning tab keeps the lock and disables
 reconnection until it is reloaded. If the browser or OS still holds the port,
 close the tab or unplug the device before trying again.
-Mocked transport tests verify that refresh never calls `getPorts()`/`open()` or
-sends command 22, and that explicit connections wait for port open completion
-before handshake. Physical USB reopen behavior has not been tested. A reboot
+Mocked transport and browser tests verify that refresh calls `getPorts()` and
+`open()`, applies the non-reset DTR/RTS state, waits for it to settle, and does
+not send command 22 early. Physical USB reopen behavior has not been tested. A reboot
 caused by host DTR/RTS transitions is distinct from an expected bootloader
 reset: Packet Pigeon does not enter the bootloader or send firmware-loader
 bytes; a bootloader reset requires an intentionally supplied DTR/RTS or reset
-sequence and is outside the read-only companion handshake.
+sequence and is outside the read-only companion handshake. The [MeshCore
+flasher uses `DTR=false, RTS=true` for an intentional hardware reset and only
+then releases RTS](https://github.com/meshcore-dev/flasher.meshcore.io/blob/main/lib/console.js),
+while Packet Pigeon applies `DTR=false, RTS=false` and never toggles into the
+reset state.
 
 `src/radio` exports `CompanionSession` and `getWebSerialSupport()`;
 `connect()` must be called directly from a user action for the port chooser.

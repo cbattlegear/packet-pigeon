@@ -4,7 +4,8 @@ import { maxCompanionFrameSize } from './transport.ts'
 export interface CompanionSerialPort extends EventTarget {
   readonly readable: ReadableStream<Uint8Array> | null
   readonly writable: WritableStream<Uint8Array> | null
-  open(options: { baudRate: number }): Promise<void>
+  open(options: { baudRate: number; flowControl: 'none' }): Promise<void>
+  setSignals?(signals: { dataTerminalReady?: boolean; requestToSend?: boolean; break?: boolean }): Promise<void>
   close(): Promise<void>
   getInfo?(): { usbVendorId?: number; usbProductId?: number }
 }
