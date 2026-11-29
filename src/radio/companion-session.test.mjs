@@ -3002,6 +3002,39 @@ test('timeout closes the port and prevents any further write', async () => {
   assert.deepEqual(port.commands, [[22, 3]])
 })
 
+test('a hung serial request write has a bounded cleanup and retains transport ownership', async () => {
+  const never = new Promise(() => {})
+  const port = workingPort()
+  port.writable = new WritableStream({
+    write: (packet) => {
+      port.commands.push([...packet.slice(3)])
+      return never
+    },
+    abort: () => never,
+  })
+  let owned = false
+  const locks = {
+    async request(_name, _options, callback) {
+      if (owned) return callback(null)
+      owned = true
+      try { return await callback({}) }
+      finally { owned = false }
+    },
+  }
+  const session = sessionWith(port, 20, { locks })
+
+  await Promise.race([
+    session.connect(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Request write deadline did not fire')), 500)),
+  ])
+  await waitFor(() => session.getSnapshot().phase === 'error')
+  assert.equal(session.getSnapshot().error.code, 'cleanup-failed')
+  assert.match(session.getSnapshot().error.message, /Reload/)
+  assert.deepEqual(port.commands.map(([code]) => code), [22])
+  assert.equal(port.closed, false)
+  assert.equal(owned, true)
+})
+
 test('physical removal interrupts a pending command', async () => {
   const port = new FixturePort(() => {})
   const session = sessionWith(port)
