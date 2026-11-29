@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { MapCanvas } from './MapCanvas.tsx'
 import { TerrainTools } from './TerrainTools.tsx'
@@ -80,15 +80,22 @@ export default function MapWorkspace({
   const [appliedDiscoveryRequest, setAppliedDiscoveryRequest] = useState(0)
   const [shownPath, setShownPath] = useState<typeof displayPath>(null)
   const mapPanel = useRef<HTMLDivElement>(null)
+  const mapBrowser = useRef<HTMLDivElement>(null)
   const self = myLocation ?? (mapPosition(radioPosition) ? radioPosition : null)
   const routeLayer = useMemo(() => displayPath ?? (traceSelection.length ? {
     title: 'Selected trace repeaters',
     points: traceSelection.map(({ name, position }) => ({ label: name, position })),
   } : null), [displayPath, traceSelection])
 
-  useEffect(() => {
-    if (showTerrain) document.getElementById('tools')?.scrollIntoView()
+  useLayoutEffect(() => {
+    if (showTerrain) window.scrollTo(0, 0)
   }, [showTerrain])
+
+  const viewPlanner = useCallback(() => {
+    const planner = document.getElementById('terrain-planner')
+    planner?.focus({ preventScroll: true })
+    planner?.scrollIntoView({ block: 'start' })
+  }, [])
 
   const nodes = useMemo(() => {
     const records = source === 'public' ? publicNodes : [...localNodes, ...radioNodes]
@@ -144,8 +151,11 @@ export default function MapWorkspace({
     if (picking === 'share') {
       setPicking(null)
       onSharePosition?.(position)
-    } else if (picking) putCoordinate(picking, position)
-  }, [picking, putCoordinate, onSharePosition])
+    } else if (picking) {
+      putCoordinate(picking, position)
+      if (showTerrain) viewPlanner()
+    }
+  }, [picking, putCoordinate, onSharePosition, showTerrain, viewPlanner])
 
   function locate() {
     setLocationMessage('')
@@ -215,9 +225,9 @@ export default function MapWorkspace({
     }
   }
 
-  return (
-    <section className="map-workspace" id="map" aria-label="Map and terrain">
+  const mapView = <div className="map-browser" key="map" ref={mapBrowser}>
       <div className="map-toolbar">
+        {showTerrain && <button type="button" onClick={viewPlanner}>Back to calculator</button>}
         <button type="button" onClick={() => setFocus([...positions])} disabled={!positions.length}>Fit points</button>
         <label><span id="map-source-label">Node source</span>
           <select value={source} aria-labelledby="map-source-label" onChange={(event) => {
@@ -255,7 +265,7 @@ export default function MapWorkspace({
       {tileError && <p role="status" className="map-notice">Map tiles could not load. Node and terrain layers are still available.</p>}
       {locationMessage && <p role="status" className="map-help">{locationMessage}</p>}
       <div className="map-layout">
-        <div ref={mapPanel}>
+        <div className="map-canvas-panel" ref={mapPanel}>
           {picking && <div className="map-notice" role="status">
             {picking === 'share' ? 'Select a point to make it available in Chats.' : `Select the ${picking} point on the map.`}
             <button type="button" onClick={() => setPicking(null)}>Cancel selection</button>
@@ -391,7 +401,9 @@ export default function MapWorkspace({
             target="_blank" rel="noreferrer">Official publishing and update instructions</a>
         </div>
       </details>
-      <TerrainTools
+  </div>
+  const terrainView = <TerrainTools
+        key="terrain"
         start={start}
         end={end}
         setStart={setStart}
@@ -405,8 +417,12 @@ export default function MapWorkspace({
         coverage={coverage}
         setCoverage={setCoverage}
         focus={setFocus}
-        viewMap={() => mapPanel.current?.scrollIntoView({ block: 'start' })}
+        viewMap={() => mapBrowser.current?.scrollIntoView({ block: 'start' })}
       />
+
+  return (
+    <section className="map-workspace" id="map" aria-label="Map and terrain">
+      {showTerrain ? [terrainView, mapView] : [mapView, terrainView]}
     </section>
   )
 }

@@ -235,104 +235,110 @@ export function TerrainTools({
   }
 
   return (
-    <section className="terrain-tools" id="tools" aria-labelledby="terrain-heading">
+    <section className="terrain-tools" id="terrain-planner" aria-labelledby="terrain-heading" tabIndex={-1}>
       <h3 id="terrain-heading">Line of sight and coverage</h3>
-      <form className="terrain-form" onSubmit={(event) => void calculate(event)} noValidate>
-        <label><span id="map-calculation-label">Calculation</span>
-          <select value={mode} disabled={busy} aria-labelledby="map-calculation-label" onChange={(event) => setMode(
-            event.currentTarget.value === 'coverage' ? 'coverage' : 'profile',
-          )}>
-            <option value="profile">Line of sight</option>
-            <option value="coverage">Antenna coverage</option>
-          </select>
-        </label>
-        <CoordinateFields name="Start" value={start} update={setStart} pick={() => pick('start')} />
-        {mode === 'profile' && <CoordinateFields name="End" value={end} update={setEnd} pick={() => pick('end')} />}
-        <div className="terrain-settings">
-          <label>Transmit height (m)
-            <input type="number" step="any" value={txHeight}
-              onChange={(event) => setTxHeight(event.currentTarget.value)} />
-          </label>
-          <label>Receive height (m)
-            <input type="number" step="any" value={rxHeight}
-              onChange={(event) => setRxHeight(event.currentTarget.value)} />
-          </label>
-          {mode === 'coverage' && <>
-            <label>Radius (km)
-              <input type="number" step="any" value={radius}
-                onChange={(event) => setRadius(event.currentTarget.value)} />
+      <div className="terrain-planner">
+        <form className="terrain-form" onSubmit={(event) => void calculate(event)} noValidate>
+          <fieldset className="terrain-modes" disabled={busy}>
+            <legend className="visually-hidden">Calculation</legend>
+            <label><input type="radio" name="terrain-mode" checked={mode === 'profile'} onChange={() => setMode('profile')} />Line of sight</label>
+            <label><input type="radio" name="terrain-mode" checked={mode === 'coverage'} onChange={() => setMode('coverage')} />Antenna coverage</label>
+          </fieldset>
+          <div className="terrain-endpoints">
+            <CoordinateFields name="Start" value={start} update={setStart} pick={() => pick('start')} />
+            {mode === 'profile' && <CoordinateFields name="End" value={end} update={setEnd} pick={() => pick('end')} />}
+          </div>
+          <div className="terrain-settings">
+            <label>Transmit height (m)
+              <input type="number" step="any" value={txHeight}
+                onChange={(event) => setTxHeight(event.currentTarget.value)} />
             </label>
-            <label>Layer name
-              <input value={layerName} maxLength={80} onChange={(event) => setLayerName(event.currentTarget.value)} />
+            <label>Receive height (m)
+              <input type="number" step="any" value={rxHeight}
+                onChange={(event) => setRxHeight(event.currentTarget.value)} />
             </label>
+            {mode === 'coverage' && <>
+              <label>Radius (km)
+                <input type="number" step="any" value={radius}
+                  onChange={(event) => setRadius(event.currentTarget.value)} />
+              </label>
+              <label>Layer name
+                <input value={layerName} maxLength={80} onChange={(event) => setLayerName(event.currentTarget.value)} />
+              </label>
+            </>}
+          </div>
+          <p className="map-help">Calculate sends sample coordinates to
+            {' '}<a href="https://open-meteo.com/en/docs/elevation-api" target="_blank" rel="noreferrer">Open-Meteo</a>.
+            Terrain data: <a href="https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM"
+              target="_blank" rel="noreferrer">Copernicus DEM</a> (90 m).</p>
+          <div className="map-actions">
+            <button className="map-primary" type="submit" disabled={busy || loadingLayers}>
+              {busy ? 'Fetching elevations…' : mode === 'profile' ? 'Calculate line of sight'
+                : editId ? 'Recalculate layer' : 'Calculate coverage'}
+            </button>
+            {busy && <button type="button" onClick={() => request.current?.abort()}>Cancel calculation</button>}
+            {editId && !busy && <button type="button" onClick={() => {
+              setEditId(null)
+              setLayerName('')
+            }}>Cancel editing</button>}
+          </div>
+          <p className="map-help" role="status">{message}</p>
+          <details className="terrain-assumptions">
+            <summary>Terrain assumptions</summary>
+            <p className="map-help">Estimates use sampled terrain and Earth curvature. Buildings, vegetation, interference,
+              and Fresnel clearance are outside the model.</p>
+          </details>
+        </form>
+        <div className="terrain-output">
+          {profile && <>
+            <ProfileChart profile={profile} />
+            <div className="map-actions">
+              <button type="button" onClick={() => {
+                focus(profile.positions)
+                viewMap()
+              }}>View path on map</button>
+              <button type="button" onClick={() => setProfile(null)}>Clear profile</button>
+            </div>
           </>}
-        </div>
-        <p className="map-help">Calculate sends sample coordinates to
-          {' '}<a href="https://open-meteo.com/en/docs/elevation-api" target="_blank" rel="noreferrer">Open-Meteo</a>.
-          Terrain data: <a href="https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM"
-            target="_blank" rel="noreferrer">Copernicus DEM</a> (90 m).</p>
-        <div className="map-actions">
-          <button className="map-primary" type="submit" disabled={busy || loadingLayers}>
-            {busy ? 'Fetching elevations…' : mode === 'profile' ? 'Calculate line of sight'
-              : editId ? 'Recalculate layer' : 'Calculate coverage'}
-          </button>
-          {busy && <button type="button" onClick={() => request.current?.abort()}>Cancel calculation</button>}
-          {editId && !busy && <button type="button" onClick={() => {
-            setEditId(null)
-            setLayerName('')
-          }}>Cancel editing</button>}
-        </div>
-      </form>
-      <p className="map-help" role="status">{message}</p>
-      <p className="map-help">Estimates use sampled terrain and Earth curvature. Buildings, vegetation, interference,
-        and Fresnel clearance are outside the model.</p>
-      {profile && <>
-        <ProfileChart profile={profile} />
-        <div className="map-actions">
-          <button type="button" onClick={() => {
-            focus(profile.positions)
-            viewMap()
-          }}>View path on map</button>
-          <button type="button" onClick={() => setProfile(null)}>Clear profile</button>
-        </div>
-      </>}
-      <div className="coverage-control">
-        <h4>Coverage layers</h4>
-        <p className="map-help">Green points have sampled line of sight. Brown points are obstructed.
-          Exported files include site coordinates.</p>
-        {coverage.length > 0 && <ul className="coverage-list">
-          {coverage.map((layer) => {
-            const samples = coverageSamples(layer)
-            return (
-              <li key={layer.id}>
-                <label className="map-check"><input type="checkbox" checked={layer.visible}
-                  onChange={(event) => {
-                    const visible = event.currentTarget.checked
-                    setCoverage((layers) => layers.map((item) => item.id === layer.id ? { ...item, visible } : item))
-                  }} /> Show {layer.name}</label>
-                <p className="map-help">{layer.request.radiusKm} km radius · {samples.filter(({ clear }) => clear).length}
-                  {' of '}{samples.length} clear samples</p>
-                <div className="map-actions">
-                  <button type="button" disabled={busy} onClick={() => edit(layer)}>Edit {layer.name}</button>
-                  <button type="button" onClick={() => {
-                    focus(coveragePlan(layer.request).map(({ position }) => position))
-                    viewMap()
-                  }}>View {layer.name} on map</button>
-                  <button type="button" disabled={busy} onClick={() => {
-                    setCoverage((layers) => layers.filter((item) => item.id !== layer.id))
-                    if (editId === layer.id) setEditId(null)
-                  }}>Remove {layer.name}</button>
-                </div>
-              </li>
-            )
-          })}
-        </ul>}
-        <div className="map-toolbar">
-          <label>Import coverage layers
-            <input type="file" accept=".json,application/json" disabled={busy || loadingLayers}
-              onChange={(event) => void loadLayers(event)} />
-          </label>
-          <button type="button" disabled={!coverage.length} onClick={exportLayers}>Export coverage layers</button>
+          <div className="coverage-control">
+            <h4>Coverage layers</h4>
+            {coverage.length > 0 && <p className="map-help">Green points have sampled line of sight. Brown points are obstructed.
+              Exported files include site coordinates.</p>}
+            {coverage.length > 0 && <ul className="coverage-list">
+              {coverage.map((layer) => {
+                const samples = coverageSamples(layer)
+                return (
+                  <li key={layer.id}>
+                    <label className="map-check"><input type="checkbox" checked={layer.visible}
+                      onChange={(event) => {
+                        const visible = event.currentTarget.checked
+                        setCoverage((layers) => layers.map((item) => item.id === layer.id ? { ...item, visible } : item))
+                      }} /> Show {layer.name}</label>
+                    <p className="map-help">{layer.request.radiusKm} km radius · {samples.filter(({ clear }) => clear).length}
+                      {' of '}{samples.length} clear samples</p>
+                    <div className="map-actions">
+                      <button type="button" disabled={busy} onClick={() => edit(layer)}>Edit {layer.name}</button>
+                      <button type="button" onClick={() => {
+                        focus(coveragePlan(layer.request).map(({ position }) => position))
+                        viewMap()
+                      }}>View {layer.name} on map</button>
+                      <button type="button" disabled={busy} onClick={() => {
+                        setCoverage((layers) => layers.filter((item) => item.id !== layer.id))
+                        if (editId === layer.id) setEditId(null)
+                      }}>Remove {layer.name}</button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>}
+            <div className="terrain-layer-actions">
+              <label>Import coverage layers
+                <input type="file" accept=".json,application/json" disabled={busy || loadingLayers}
+                  onChange={(event) => void loadLayers(event)} />
+              </label>
+              <button type="button" disabled={!coverage.length} onClick={exportLayers}>Export coverage layers</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
