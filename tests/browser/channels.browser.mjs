@@ -205,21 +205,33 @@ test('channel conversation shares messages, drafts, sending, receiving and react
     }
 
     function Fixture() {
-      const [section, setSection] = React.useState('channels')
+      const [section, setSection] = React.useState(() =>
+        window.location.hash === '#chats' ? 'chats' : 'channels')
       const status = React.useSyncExternalStore(direct.subscribe, direct.getSnapshot)
+      React.useEffect(() => {
+        const navigate = () => setSection(window.location.hash === '#chats' ? 'chats' : 'channels')
+        window.addEventListener('hashchange', navigate)
+        return () => window.removeEventListener('hashchange', navigate)
+      }, [])
       const shared = {
         snapshot, messageSync: { sync: async () => {} }, messageStatus: { syncing: false, pending: false },
         direct, status, cacheSaving: false, nodeSession: source, preferences: defaultPreferences, locale: 'en',
       }
       return React.createElement(React.Fragment, null,
-        React.createElement('button', { type: 'button', onClick: () => setSection('chats') }, 'Switch to Chats'),
-        React.createElement('button', { type: 'button', onClick: () => setSection('channels') }, 'Switch to Channels'),
-        section === 'channels'
-          ? React.createElement(ChannelsPanel, {
+        React.createElement('nav', { 'aria-label': 'Fixture navigation' },
+          React.createElement('a', { href: '#chats' }, 'Chats'),
+          React.createElement('a', { href: '#channels' }, 'Channels'),
+        ),
+        React.createElement('div', { hidden: section !== 'channels' },
+          React.createElement(ChannelsPanel, {
             snapshot, session: source, cache: { renameChannelRetention: async () => {} },
-            cacheSaving: false, messageSyncing: false, onBlockedSendersChanged() {}, conversation: shared,
-          })
-          : React.createElement(ChatPanel, { ...shared, active: true }),
+            cacheSaving: false, messageSyncing: false, active: section === 'channels',
+            onBlockedSendersChanged() {}, conversation: shared,
+          }),
+        ),
+        React.createElement('div', { hidden: section !== 'chats' },
+          React.createElement(ChatPanel, { ...shared, active: section === 'chats' }),
+        ),
       )
     }
     createRoot(document.getElementById('fixture')).render(React.createElement(Fixture))
@@ -236,16 +248,22 @@ test('channel conversation shares messages, drafts, sending, receiving and react
     try { return (await storage.read(radioKeyFromPublicKey(radio))).readMessages?.includes('alice') }
     finally { storage.close() }
   }, radio)
-  await page.getByRole('button', { name: 'Switch to Chats', exact: true }).click()
+  await page.getByRole('link', { name: 'Chats', exact: true }).click()
   conversation = page.getByRole('region', { name: 'Conversation with Public' })
   assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Draft from Channels')
   assert.equal(await conversation.getByText('Hello', { exact: true }).count(), 1)
-  await page.getByRole('button', { name: 'Switch to Channels', exact: true }).click()
-  await open().click()
+  await conversation.getByLabel('Message', { exact: true }).fill('Draft from Chats')
+  await page.getByRole('link', { name: 'Channels', exact: true }).click()
   conversation = page.getByRole('region', { name: 'Conversation with Public' })
-  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Draft from Channels')
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), 'Draft from Chats')
   await conversation.getByRole('button', { name: 'Send message', exact: true }).click()
   await conversation.getByText('Accepted by radio', { exact: true }).waitFor()
+  await page.getByRole('link', { name: 'Chats', exact: true }).click()
+  conversation = page.getByRole('region', { name: 'Conversation with Public' })
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), '')
+  await page.getByRole('link', { name: 'Channels', exact: true }).click()
+  conversation = page.getByRole('region', { name: 'Conversation with Public' })
+  assert.equal(await conversation.getByLabel('Message', { exact: true }).inputValue(), '')
   await page.evaluate(() => window.receiveChannelMessage())
   await conversation.getByText('New arrival', { exact: true }).waitFor()
 

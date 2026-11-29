@@ -548,7 +548,7 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
     observationSource, canObserve, regionNames, onPathMap, nodeSession, nodeReady, nodeBusy } = display
   const room = conversation.node?.type === 'room' ? conversation.node : undefined
   const roomCanPost = !room || canPostToRoom(nodeSession.getRemoteNodeAccess(radioKey, room.publicKey))
-  const [draft, setDraft] = useState(() => direct.draft(radioKey, conversation.id))
+  const draft = direct.draft(radioKey, conversation.id)
   const [actionError, setActionError] = useState('')
   const [savingNotification, setSavingNotification] = useState(false)
   const [readError, setReadError] = useState('')
@@ -706,12 +706,10 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
     const text = draft
     setActionError('')
     try {
-      const sent = conversation.channel
-        ? await direct.sendChannel(radioKey, conversation.channel.index, conversation.channel.name, text, preferences.saveDrafts)
-        : conversation.recipient
-          ? await direct.send(radioKey, conversation.recipient, text, options, preferences.saveDrafts) : false
-      if (sent) {
-        setDraft((current) => current === text ? '' : current)
+      if (conversation.channel) {
+        await direct.sendChannel(radioKey, conversation.channel.index, conversation.channel.name, text, preferences.saveDrafts)
+      } else if (conversation.recipient) {
+        await direct.send(radioKey, conversation.recipient, text, options, preferences.saveDrafts)
       }
     } catch (error) {
       setActionError(errorText(error))
@@ -812,7 +810,6 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   }
 
   function updateDraft(text: string) {
-    setDraft(text)
     void direct.saveDraft(radioKey, conversation.id, text, preferences.saveDrafts).catch(() => {})
   }
 

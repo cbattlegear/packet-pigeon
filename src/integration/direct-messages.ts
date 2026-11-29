@@ -217,7 +217,7 @@ export class DirectMessages {
   private setVisitDraft(name: string, text: string) {
     const previous = this.draftEditsThisVisit.get(name) ?? this.pendingDrafts.get(name)?.text ?? ''
     this.draftEditsThisVisit.set(name, text)
-    if (Boolean(previous) !== Boolean(text)) this.update({})
+    if (previous !== text) this.update({})
   }
 
   readonly saveDraft = (key: RadioKey, conversationId: string, text: string, persist = true) => {

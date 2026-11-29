@@ -29,6 +29,7 @@ type Props = {
   cacheSaving: boolean
   messageSyncing: boolean
   onBlockedSendersChanged: (key: RadioKey) => void
+  active?: boolean
   onImport?: () => void
   conversation?: Omit<ChannelConversationProps, 'radioKey' | 'channel' | 'active'>
   radioNavigation?: { key: RadioKey; sequence: number } | null
@@ -36,7 +37,7 @@ type Props = {
 }
 
 export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSyncing, onBlockedSendersChanged, onImport,
-  conversation, radioNavigation, onRadioNavigationHandled }: Props) {
+  active = true, conversation, radioNavigation, onRadioNavigationHandled }: Props) {
   const live = snapshot.phase === 'ready' ? snapshot.device : null
   const liveKey = live ? radioKeyFromPublicKey(live.publicKey) : null
   const [choice, setChoice] = useState('')
@@ -529,7 +530,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
     <div className="channel-detail">
       {selectedChannel && conversation ? <>
         <button className="channel-back" type="button" onClick={() => setSelectedChannelIndex(null)}>All channels</button>
-        <ChannelConversation {...conversation} active radioKey={radioKeyFromPublicKey(key)} channel={selectedChannel} />
+        <ChannelConversation {...conversation} active={active} radioKey={radioKeyFromPublicKey(key)} channel={selectedChannel} />
       </> : <div className="state-message">
         <h2>Select a channel</h2>
         <p>Choose a channel to read its saved conversation and send a message.</p>
