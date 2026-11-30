@@ -38,6 +38,7 @@ import type { RemoteNodeAdmin } from './remote-nodes.ts'
 import { decodeSensorSummary } from './cayenne-lpp.ts'
 import { parseRepeaterNeighborPage, repeaterNeighborRequest, repeaterRequest, UncertainRepeaterRequestError } from './repeater-management.ts'
 import type { RepeaterLogin, RepeaterNeighborOrder, RepeaterStatus } from './repeater-management.ts'
+import { RememberedRepeaterPasswords } from './remembered-repeater-passwords.ts'
 import { allocateRepeaterCliTag, isRepeaterRebootCommand, repeaterCliCommand, sendRepeaterCli, UncertainRepeaterCliError } from './repeater-cli.ts'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import type { IdentityRecoveryPreparation } from './identity-backup.ts'
@@ -137,8 +138,7 @@ export class CompanionSession {
   private repeaterLogin?: { attempt: Attempt; key: string; pathLength: number; pathHex: string; role: RepeaterLogin['role'] }
   private readonly uncertainRepeaterRequests = new WeakMap<Attempt, Set<string>>()
   private readonly repeaterCliTags = new Map<string, Set<string>>()
-  readonly #repeaterPasswords = new Map<string, Uint8Array>()
-  readonly #repeaterPasswordRevisions = new Map<string, number>()
+  readonly #repeaterPasswords: RememberedRepeaterPasswords
   private readonly openScopeStorage: typeof openRadioStorage
   private readonly connectionPersistence: CompanionConnectionPersistence | null
   private scopeTail: Promise<void> = Promise.resolve()
@@ -151,6 +151,7 @@ export class CompanionSession {
     retryDelays?: readonly number[]
     openScopeStorage?: typeof openRadioStorage
     connectionPersistence?: CompanionConnectionPersistence | null
+    repeaterPasswords?: RememberedRepeaterPasswords
   } = {}) {
     this.environment = options.environment
     this.bluetoothEnvironment = options.bluetoothEnvironment
@@ -158,6 +159,7 @@ export class CompanionSession {
     this.locks = options.locks ?? globalThis.navigator?.locks
     this.retryDelays = options.retryDelays ?? [1000, 2000, 4000, 8000, 16000]
     this.openScopeStorage = options.openScopeStorage ?? openRadioStorage
+    this.#repeaterPasswords = options.repeaterPasswords ?? new RememberedRepeaterPasswords()
     this.connectionPersistence = options.connectionPersistence === undefined
       ? browserCompanionConnectionPersistence
       : options.connectionPersistence
@@ -648,14 +650,10 @@ export class CompanionSession {
     })
 
   readonly hasRememberedRepeaterPassword = (radioKey: string, contactKey: string) =>
-    this.#repeaterPasswords.has(`${contactPublicKey(radioKey)}:${contactPublicKey(contactKey)}`)
+    this.#repeaterPasswords.has(radioKey, contactKey)
 
-  readonly forgetRepeaterPassword = (radioKey: string, contactKey: string) => {
-    const key = `${contactPublicKey(radioKey)}:${contactPublicKey(contactKey)}`
-    this.#repeaterPasswords.get(key)?.fill(0)
-    this.#repeaterPasswords.delete(key)
-    this.#repeaterPasswordRevisions.set(key, (this.#repeaterPasswordRevisions.get(key) ?? 0) + 1)
-  }
+  readonly forgetRepeaterPassword = (radioKey: string, contactKey: string) =>
+    this.#repeaterPasswords.forget(radioKey, contactKey)
 
   readonly clearRepeaterAccess = (radioKey: string, contactKey: string) => {
     const radio = contactPublicKey(radioKey)
@@ -666,28 +664,28 @@ export class CompanionSession {
       login.key === key) this.repeaterLogin = undefined
   }
 
-  readonly resumeRepeater = (
+  readonly resumeRepeater = async (
     radioKey: string, contactKey: string, expectedRoute: { pathLength: number; pathHex: string }, signal: AbortSignal,
   ) => {
-    const key = `${contactPublicKey(radioKey)}:${contactPublicKey(contactKey)}`
-    const password = this.#repeaterPasswords.get(key)
-    if (!password) throw new Error('No repeater password is remembered in this tab.')
-    return this.manageRepeater(radioKey, contactKey, expectedRoute, 'login', new TextDecoder().decode(password), signal)
+    const password = await this.#repeaterPasswords.read(radioKey, contactKey, signal)
+    return this.manageRepeater(radioKey, contactKey, expectedRoute, 'login', password, signal)
   }
 
   readonly manageRepeater = async (
     radioKey: string, contactKey: string, expectedRoute: { pathLength: number; pathHex: string },
     operation: 'login' | 'status', password: string, signal: AbortSignal, rememberPassword = false,
-  ): Promise<RepeaterLogin | RepeaterStatus> => {
+  ): Promise<(RepeaterLogin & { rememberError?: string }) | RepeaterStatus> => {
     const key = contactPublicKey(contactKey)
     if (key === radioKey) throw new Error('Choose a different repeater from the connected radio.')
     if (rememberPassword && (operation !== 'login' || !password)) {
       throw new Error('Enter a nonempty password to remember it.')
     }
-    const passwordKey = `${contactPublicKey(radioKey)}:${key}`
-    const passwordRevision = this.#repeaterPasswordRevisions.get(passwordKey) ?? 0
     signal.throwIfAborted()
-    return this.runRadioCommand(radioKey, async (link) => {
+    const saved = rememberPassword
+      ? await this.#repeaterPasswords.revision(radioKey, key).then((revision) => ({ revision }), () => null)
+      : null
+    signal.throwIfAborted()
+    const reply = await this.runRadioCommand(radioKey, async (link) => {
       const attempt = this.attempt!
       const uncertain = this.uncertainRepeaterRequests.get(attempt) ?? new Set<string>()
       this.uncertainRepeaterRequests.set(attempt, uncertain)
@@ -713,10 +711,6 @@ export class CompanionSession {
           const result = await repeaterRequest(link, key, operation, password, this.subscribeToPushes, request)
           if (operation === 'login' && 'role' in result) {
             this.repeaterLogin = { attempt, key, pathLength: target.pathLength, pathHex: target.pathHex, role: result.role }
-            if (rememberPassword && (this.#repeaterPasswordRevisions.get(passwordKey) ?? 0) === passwordRevision) {
-              this.#repeaterPasswords.get(passwordKey)?.fill(0)
-              this.#repeaterPasswords.set(passwordKey, new TextEncoder().encode(password))
-            }
           }
           return result
         } catch (error) {
@@ -729,6 +723,15 @@ export class CompanionSession {
         stop()
       }
     })
+    if (rememberPassword && 'role' in reply) {
+      try {
+        if (!saved) throw new Error('Saved password storage is unavailable.')
+        await this.#repeaterPasswords.save(radioKey, key, password, saved.revision, signal)
+      } catch {
+        return { ...reply, rememberError: 'Logged in. This browser could not save the password.' }
+      }
+    }
+    return reply
   }
 
   private async withRepeaterBinaryRequest<T>(

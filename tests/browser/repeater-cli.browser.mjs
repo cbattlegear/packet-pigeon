@@ -289,7 +289,7 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.evaluate(() => { window.fixtureRole = 1 })
   await panel.getByRole('button', { name: 'Switch access', exact: true }).click()
-  await page.getByLabel('Remember password for this tab').check()
+  await page.getByLabel('Remember password').check()
   await password.fill('fixture-secret')
   await page.getByRole('button', { name: 'Log in', exact: true }).click()
   await page.getByText(/Login reported admin access/).waitFor()
