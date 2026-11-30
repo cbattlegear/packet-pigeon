@@ -1,5 +1,6 @@
 import { channelSender, validSenderName } from '../channels/senders.ts'
-import type { StoredContact, StoredMessage } from '../storage/index.ts'
+import type { StoredContact, StoredDiscovery, StoredMessage } from '../storage/index.ts'
+import { messageTimelineTime } from './model.ts'
 
 const graphemeSegmenter = typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
@@ -8,15 +9,35 @@ export function mentionableName(name: string) {
   return validSenderName(name) && !name.includes(']')
 }
 
-export function channelMentionNames(contacts: readonly StoredContact[], messages: readonly StoredMessage[], index: number) {
-  const names = new Set(contacts.filter((contact) => contact.details?.type === 1 && mentionableName(contact.name))
-    .map((contact) => contact.name))
+export function channelMentionNames(contacts: readonly StoredContact[], messages: readonly StoredMessage[], index: number,
+  discoveries: readonly StoredDiscovery[] = []) {
+  const names = new Map<string, number>()
+  const savedKeys = new Set(contacts.map(({ publicKey }) => publicKey))
+  const heard = new Map(discoveries.map(({ publicKey, heardAt }) => [publicKey, heardAt]))
+  function add(name: string, time: number) {
+    if (mentionableName(name)) names.set(name, Math.max(names.get(name) ?? 0, Number.isFinite(time) ? time : 0))
+  }
+  for (const { publicKey, name, details } of contacts) {
+    if (details?.type === 1) add(name, Math.max((details.lastAdvertisedAt || 0) * 1000, heard.get(publicKey) ?? 0))
+  }
+  for (const { publicKey, name, type, heardAt } of discoveries) {
+    if (type === 1 && name && !savedKeys.has(publicKey)) add(name, heardAt)
+  }
   for (const message of messages) {
     if (message.receipt?.kind !== 'channel-text' || message.receipt.channelIndex !== index) continue
     const name = channelSender(message)
-    if (name && mentionableName(name)) names.add(name)
+    if (name) add(name, messageTimelineTime(message) ?? 0)
   }
-  return [...names].sort((a, b) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0))
+  return [...names].sort(([a, first], [b, second]) => second - first || a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name]) => name)
+}
+
+export function channelMentionQuery(draft: string, start: number, end: number) {
+  if (start !== end || draft[start] === '[') return null
+  const query = /(?:^|\s)@([^\s@[\]]*)$/u.exec(draft.slice(0, start))
+  if (!query) return null
+  const suffix = /^[^\s@[\],.!?;:)}]*/u.exec(draft.slice(start))?.[0] ?? ''
+  return { text: query[1], start: start - query[1].length - 1, end: end + suffix.length }
 }
 
 export type ChannelTextPart = { kind: 'text'; text: string } | { kind: 'mention'; name: string }
@@ -63,10 +84,10 @@ export function insertChannelMention(draft: string, name: string, selectionStart
   const before = query ? prefix.slice(0, -(query[1].length + 1)) : prefix
   const after = draft.slice(end)
   const leading = before && !/\s$/u.test(before) ? ' ' : ''
-  const trailing = after && /^\s/u.test(after) ? '' : ' '
+  const trailing = /^[\s,.!?;:)\]}]/u.test(after) ? '' : ' '
   const inserted = `${leading}${mention(name)}${trailing}`
   return {
     text: `${before}${inserted}${after}`,
-    cursor: before.length + inserted.length + (trailing || !after ? 0 : 1),
+    cursor: before.length + inserted.length + (!trailing && /^\s/u.test(after) ? 1 : 0),
   }
 }

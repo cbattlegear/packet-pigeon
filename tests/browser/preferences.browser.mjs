@@ -733,10 +733,11 @@ test('a locally renamed channel keeps its retention setting', async (t) => {
 })
 
 test('channel mentions remain usable in a narrow offline conversation', async (t) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: 'dark' })
   t.after(() => context.close())
   const page = await context.newPage()
   const radio = '78'.repeat(32)
+  page.setDefaultTimeout(8000)
   await page.goto(`${url}#chats`)
   await page.evaluate(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
@@ -745,7 +746,11 @@ test('channel mentions remain usable in a narrow offline conversation', async (t
     try {
       await storage.update(radioKeyFromPublicKey(radio), {
         channels: [{ index: 0, name: 'Public' }],
-        messages: [{ id: 'alice', conversationId: 'channel:0', sender: '', timestamp: 1000, text,
+        discovery: { upsert: [
+          { publicKey: '11'.repeat(32), heardAt: 5000, name: 'Alpine Relay', type: 1 },
+          { publicKey: '22'.repeat(32), heardAt: 2000, name: 'Alba', type: 1 },
+        ] },
+        messages: [{ id: 'alice', conversationId: 'channel:0', sender: '', timestamp: 1000, receivedAt: 3000, text,
           receipt: { kind: 'channel-text', receiptId: 'alice', channelIndex: 0, textType: 0,
             senderTimestamp: 1, text, pathLength: 0, snrDb: null } }],
       })
@@ -755,6 +760,29 @@ test('channel mentions remain usable in a narrow offline conversation', async (t
   await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
   const conversation = page.getByRole('region', { name: 'Conversation with Public' })
   const input = conversation.getByRole('textbox', { name: 'Message', exact: true })
+  const suggestions = conversation.getByRole('listbox', { name: 'Mention suggestions' })
+  await input.fill('Hello @')
+  await suggestions.getByRole('option', { name: 'Alpine Relay' }).waitFor()
+  assert.deepEqual(await suggestions.getByRole('option').allTextContents(), ['Alpine Relay', 'Alice', 'Alba'])
+  await input.press('ArrowDown')
+  assert.equal(await suggestions.getByRole('option', { selected: true }).textContent(), 'Alice')
+  await input.press('Tab')
+  assert.equal(await input.inputValue(), 'Hello @[Alice] ')
+  assert.ok(await input.evaluate((element) => element === document.activeElement))
+
+  await input.fill('Hey @alp')
+  await suggestions.getByRole('option', { name: 'Alpine Relay' }).tap()
+  assert.equal(await input.inputValue(), 'Hey @[Alpine Relay] ')
+  await input.fill('Hello @al')
+  await suggestions.waitFor()
+  await input.press('Escape')
+  await suggestions.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), 'Hello @al')
+  await input.press('Tab')
+  assert.ok(await input.evaluate((element) => element !== document.activeElement))
+  await input.fill('Contact mail@host')
+  assert.equal(await suggestions.count(), 0)
+
   await input.fill('Hello @Al')
   await conversation.locator('summary[aria-label="Mention a name"]').click()
   await conversation.getByLabel('Name to mention').selectOption('Alice')

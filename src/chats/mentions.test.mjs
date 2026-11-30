@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { channelMentionNames, channelReply, channelTextParts, insertChannelMention, mentionableName } from './mentions.ts'
+import { channelMentionNames, channelMentionQuery, channelReply, channelTextParts, insertChannelMention, mentionableName } from './mentions.ts'
 
 function contact(name, type = 1) {
   return { name, details: { type } }
@@ -19,6 +19,37 @@ test('offers unique saved contacts and observed senders from the selected channe
   assert.equal(mentionableName('A]B'), false)
   assert.equal(mentionableName('A[B'), true)
   assert.equal(mentionableName(''), false)
+})
+
+test('ranks mentions by the latest cached advert or selected-channel receipt', () => {
+  const contacts = [
+    { publicKey: 'alice', name: 'Alice', details: { type: 1, lastAdvertisedAt: 10 } },
+    { publicKey: 'bob', name: 'Bob Relay', details: { type: 1, lastAdvertisedAt: 9 } },
+    { publicKey: 'charlie', name: 'Charlie', details: { type: 1, lastAdvertisedAt: 30 } },
+  ]
+  const messages = [
+    { ...received('Charlie'), timestamp: 99_000, receivedAt: 33_000 },
+    { ...received('Bob Relay'), timestamp: 1000, receivedAt: 35_000 },
+    { ...received('Other', 2), timestamp: 80_000 },
+  ]
+  const discoveries = [
+    { publicKey: 'alice', name: 'Old name', type: 1, heardAt: 40_000 },
+    { publicKey: 'dex', name: 'Dex', type: 1, heardAt: 37_000 },
+    { publicKey: 'repeater', name: 'Repeater', type: 2, heardAt: 99_000 },
+  ]
+  assert.deepEqual(channelMentionNames(contacts, messages, 1, discoveries), ['Alice', 'Dex', 'Bob Relay', 'Charlie'])
+})
+
+test('recognizes an unfinished mention at the caret and preserves punctuation', () => {
+  assert.deepEqual(channelMentionQuery('@', 1, 1), { text: '', start: 0, end: 1 })
+  const draft = 'Hi @Alice, can you hear me?'
+  const match = channelMentionQuery(draft, 6, 6)
+  assert.deepEqual(match, { text: 'Al', start: 3, end: 9 })
+  assert.deepEqual(insertChannelMention(draft, 'Alice Pigeon', match.start, match.end),
+    { text: 'Hi @[Alice Pigeon], can you hear me?', cursor: 18 })
+  for (const [text, start, end] of [['mail@host', 9, 9], ['@[Alice]', 1, 1], ['@[Alice]', 5, 5], ['@Bob', 1, 3]]) {
+    assert.equal(channelMentionQuery(text, start, end), null)
+  }
 })
 
 test('recognizes complete mentions without changing malformed text', () => {
