@@ -150,7 +150,7 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await page.getByRole('button', { name: 'Connect USB' }).click()
   await page.getByRole('button', { name: /^Fixture repeater/ }).click()
   const manage = page.getByRole('button', { name: 'Manage repeater', exact: true })
-  const panel = page.getByRole('dialog')
+  const panel = page.getByRole('region', { name: 'Repeater management' })
   const overview = panel.getByRole('button', { name: 'Overview', exact: true })
   const neighbors = panel.getByRole('button', { name: 'Neighbors', exact: true })
   const access = panel.getByRole('button', { name: 'Access', exact: true })
@@ -192,7 +192,6 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await page.setViewportSize({ width: 1280, height: 720 })
   await panel.waitFor({ state: 'hidden' })
   await page.evaluate(() => { window.location.hash = 'contacts' })
-  await manage.click()
   await neighborKeys.waitFor()
   assert.deepEqual(await page.evaluate(() => window.fixtureCommands.filter(([code]) => code === 50).at(-1).slice(33, 40)),
     [6, 0, 3, 0, 0, 0, 32])
@@ -219,7 +218,6 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await neighborMap.getByText(/Requested order: Highest reported SNR first/).waitFor()
   await panel.waitFor({ state: 'hidden' })
   await page.evaluate(() => { window.location.hash = 'contacts' })
-  await manage.click()
   await neighborKeys.waitFor()
   for (const [order, code, firstKey] of [
     ['oldest', 1, `1234abcd55${'bc'.repeat(27)}`],
@@ -249,7 +247,6 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await neighborMap.getByText(/Ambiguous neighbor.*reported age 42s at reply/).waitFor()
   await panel.waitFor({ state: 'hidden' })
   await page.evaluate(() => { window.location.hash = 'contacts' })
-  await manage.click()
   await neighborKeys.waitFor()
   assert.deepEqual(await page.evaluate(() => window.fixtureCommands.filter(([code]) => code === 50).at(-1).slice(33, 40)),
     [6, 0, 3, 3, 0, 0, 32])
@@ -275,7 +272,6 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
   await neighborMap.getByText(/Neighbor one.*reported age 42s at reply/).waitFor()
   await panel.waitFor({ state: 'hidden' })
   await page.evaluate(() => { window.location.hash = 'contacts' })
-  await manage.click()
   await neighborKeys.waitFor()
   await page.evaluate(() => { window.fixtureUnmappableNeighbors = true })
   await page.getByRole('button', { name: 'Request first neighbor page' }).click()
@@ -2064,7 +2060,6 @@ test('administrator CLI uses explicit sends and safely correlates synced replies
 
   await panel.waitFor({ state: 'hidden' })
   await page.evaluate(() => { window.location.hash = 'contacts' })
-  await manage.click()
   await search.fill('get public.key')
   const beforeIdentity = await page.evaluate(() => window.fixtureCommands.filter(([code]) => code === 2).length)
   await page.getByRole('button', { name: /get public.key.*Read the reported public key/ }).click()

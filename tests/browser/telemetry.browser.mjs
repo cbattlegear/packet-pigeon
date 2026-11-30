@@ -73,6 +73,7 @@ test('refreshes and caches telemetry, polls only on request, and cancels when le
 
   await contacts.click()
   await page.getByRole('button', { name: /^Relay fixture/ }).click()
+  await page.getByText('Radio tools', { exact: true }).click()
   await page.getByText('Contact telemetry', { exact: true }).click()
   await page.getByText('No telemetry has been saved for this device.').waitFor()
   assert.deepEqual(await requests(), { local: 1, remote: 0 })
