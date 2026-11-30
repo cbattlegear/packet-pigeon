@@ -126,17 +126,7 @@ export function RepeaterCredentialStorage({ radioKey, contactKey, disabled, onUn
     onUnlock(phrase)
   }
 
-  return <details>
-    <summary>Encrypted password in this browser</summary>
-    <p>Optional: save a password encrypted for this radio and repeater. Saving does not log in or check the password.
-      Unlocking and logging in sends a new request; nothing is automatic.</p>
-    <p>Use a long, unique, random passphrase different from the repeater password. Anyone with the encrypted data can try to guess it offline;
-      the radio and repeater public keys and approximate password length remain visible.
-      If you lose the passphrase, this app cannot recover the password. Page scripts, browser extensions or malware
-      with access to the page can read secrets while they are entered or used. Clearing site data removes the saved
-      password, though an in-progress save could write it again. Deletion does not clear a tab-only remembered password,
-      revoke repeater access, cancel an already started login, or erase browser backups.</p>
-    <form className="contact-actions" onSubmit={(event) => void save(event)}>
+  const saveForm = <form className="repeater-credential-form" onSubmit={(event) => void save(event)}>
       <label>Password to encrypt
         <input ref={password} type="password" autoComplete="off" required disabled={disabled || pending} />
       </label>
@@ -148,15 +138,28 @@ export function RepeaterCredentialStorage({ radioKey, contactKey, disabled, onUn
       </label>
       <button type="submit" disabled={disabled || pending}>Save encrypted password</button>
     </form>
-    {status.saved && <form className="contact-actions" onSubmit={unlock}>
-      <label>Encryption passphrase
-        <input ref={unlockPassphrase} type="password" autoComplete="off" required disabled={disabled || pending} />
-      </label>
-      <button type="submit" disabled={disabled || pending}>Unlock and log in</button>
-      <button type="button" disabled={disabled || pending} onClick={() => void forget()}>Delete encrypted password</button>
-    </form>}
+
+  return <details className="repeater-credentials">
+    <summary>Encrypted password in this browser{status.saved && <span>Saved</span>}</summary>
+    {status.saved ? <>
+      <form className="repeater-credential-form" onSubmit={unlock}>
+        <label>Encryption passphrase
+          <input ref={unlockPassphrase} type="password" autoComplete="off" required disabled={disabled || pending} />
+        </label>
+        <button type="submit" className="repeater-primary" disabled={disabled || pending}>Unlock and log in</button>
+      </form>
+      <details className="repeater-help">
+        <summary>Replace or delete saved password</summary>
+        {saveForm}
+        <button type="button" disabled={disabled || pending} onClick={() => void forget()}>Delete encrypted password</button>
+      </details>
+    </> : saveForm}
     {pending && <p role="status">Updating encrypted password…</p>}
     {notice && <p role="status">{notice}</p>}
     {status.error && <p role="alert">{status.error}</p>}
+    <details className="repeater-help">
+      <summary>About encrypted passwords</summary>
+      <p>Use a long, unique passphrase. It can’t be recovered. Scripts and extensions with page access can read secrets while you use them.</p>
+    </details>
   </details>
 }

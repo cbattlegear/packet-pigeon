@@ -1,10 +1,13 @@
 # Repeater management
 
-Open a saved repeater in Contacts to sign in, request status, or manage a repeater you administer.
+Select a saved repeater in Contacts and choose **Manage repeater**. After login,
+**Overview** and **Neighbors** are available. Administrator access also opens
+**Access** and **Admin tools**. Close the panel to return to Contacts, or choose
+**Switch access** to log in with a different password.
 
 ## Sign-in and saved credentials
 
-For a saved repeater, **Repeater login and status** sends a login using its
+**Log in** sends a request using the repeater's
 current saved route (or flood if no route is known). The reported guest or
 admin role comes from the repeater. Status is requested separately and never
 automatically. A blank password can use existing access-list authorization; a
@@ -101,7 +104,7 @@ repeater's role is not offered.
 
 ## Administrator CLI
 
-Administrators can open **Administrator CLI** to search and send a limited set
+Open **Admin tools** to jump to management settings, view command history, or search and send a limited set
 of read-only queries, including `neighbors` for recent repeater-heard nodes,
 which can map unique matches with saved positions as separate points rather
 than a route. Unknown or ambiguous four-byte prefixes are not mapped.
