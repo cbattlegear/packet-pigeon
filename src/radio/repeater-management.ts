@@ -4,6 +4,7 @@ import type { SerialLink } from './serial-link.ts'
 import type { CompanionPush } from './companion-session.ts'
 
 type Subscribe = (listener: (push: CompanionPush) => void) => () => void
+const statusBytes = 48
 export type RepeaterLogin = { role: 'admin' | 'guest' | 'guest-or-legacy'; route: 'direct' | 'flood' }
 export type RepeaterStatus = {
   batteryMv: number; queue: number; noiseFloor: number; rssi: number; snr: number
@@ -55,6 +56,45 @@ export function parseRepeaterNeighborPage(payload: Uint8Array, offset: number): 
 }
 
 export class UncertainRepeaterRequestError extends Error {}
+export class RetryableRepeaterLoginError extends UncertainRepeaterRequestError {}
+
+function parseRepeaterStatus(status: Uint8Array): RepeaterStatus {
+  if (status.length < statusBytes) throw new CompanionError('protocol', 'The repeater returned a truncated status reply.')
+  const data = new DataView(status.buffer, status.byteOffset, status.byteLength)
+  return {
+    batteryMv: data.getUint16(0, true), queue: data.getUint16(2, true),
+    noiseFloor: data.getInt16(4, true), rssi: data.getInt16(6, true),
+    received: data.getUint32(8, true), sent: data.getUint32(12, true),
+    txAir: data.getUint32(16, true), uptime: data.getUint32(20, true),
+    floodSent: data.getUint32(24, true), directSent: data.getUint32(28, true),
+    floodReceived: data.getUint32(32, true), directReceived: data.getUint32(36, true),
+    errorEvents: data.getUint16(40, true),
+    snr: data.getInt16(42, true) / 4,
+    directDuplicates: data.getUint16(44, true), floodDuplicates: data.getUint16(46, true),
+    rxAir: data.byteLength >= 52 ? data.getUint32(48, true) : null,
+    receiveErrors: data.byteLength >= 56 ? data.getUint32(52, true) : null,
+  }
+}
+
+export async function readTaggedRepeaterStatus(link: SerialLink, key: string, subscribe: Subscribe, signal: AbortSignal) {
+  const { requestRemoteNodeData } = await import('./remote-nodes.ts')
+  return parseRepeaterStatus(await requestRemoteNodeData(link, key, Uint8Array.of(1),
+    subscribe, signal, { minimumMs: 10_000, marginMs: 5_000 }))
+}
+
+export async function verifyRepeaterLogin(link: SerialLink, key: string, role: RepeaterLogin['role'],
+  subscribe: Subscribe, signal: AbortSignal) {
+  if (role !== 'admin') {
+    await readTaggedRepeaterStatus(link, key, subscribe, signal)
+    return
+  }
+  const { parseRemoteNodeClients, requestRemoteNodeData } = await import('./remote-nodes.ts')
+  const reply = await requestRemoteNodeData(link, key, Uint8Array.of(5, 0, 0),
+    subscribe, signal, { minimumMs: 10_000, marginMs: 5_000 })
+  if (!parseRemoteNodeClients(reply).length) {
+    throw new Error('The repeater returned an incomplete access verification reply.')
+  }
+}
 
 export async function repeaterRequest(
   link: SerialLink, key: string, operation: 'login' | 'status', password: string,
@@ -78,7 +118,11 @@ export async function repeaterRequest(
       !bytes.subarray(0, 6).every((byte, i) => byte === push.payload[i + 1])) return
     if (operation === 'login' ? push.code === 0x85 || push.code === 0x86 : push.code === 0x87) settle(push)
   })
-  const abort = () => settle(null)
+  let stoppedAfterConfirmation = false
+  const abort = () => {
+    stoppedAfterConfirmation = accepted
+    settle(null)
+  }
   signal.addEventListener('abort', abort, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   let dispatched = false
@@ -96,10 +140,13 @@ export async function repeaterRequest(
     if (!accepted) throw new CompanionError('protocol', 'The radio returned an invalid repeater request confirmation.')
     signal.throwIfAborted()
     const estimate = new DataView(receipt.buffer, receipt.byteOffset, receipt.byteLength).getUint32(6, true)
-    timer = setTimeout(abort, Math.min(120_000, Math.max(10_000, estimate + 5_000)))
+    timer = setTimeout(() => settle(null), Math.min(120_000, Math.max(10_000, estimate + 5_000)))
     const push = await response
     signal.throwIfAborted()
-    if (!push) throw new Error('No repeater reply arrived before the timeout. The request may still have reached the repeater.')
+    if (!push) {
+      if (operation === 'login') throw new RetryableRepeaterLoginError('No repeater reply arrived before the timeout. Try logging in again.')
+      throw new Error('No repeater reply arrived before the timeout. The request may still have reached the repeater.')
+    }
     if (operation === 'login') {
       if (push.code === 0x86) {
         rejected = push.payload.length === 7 && push.payload[0] === 0
@@ -110,24 +157,14 @@ export async function repeaterRequest(
       return { role: push.payload[0] === 1 ? 'admin' : push.payload.length === 7 ? 'guest-or-legacy' : 'guest',
         route: receipt[1] === 1 ? 'flood' : 'direct' }
     }
-    if (push.payload.length < 55) throw new CompanionError('protocol', 'The repeater returned a truncated status reply.')
-    const data = new DataView(push.payload.buffer, push.payload.byteOffset + 7, push.payload.byteLength - 7)
-    return {
-      batteryMv: data.getUint16(0, true), queue: data.getUint16(2, true),
-      noiseFloor: data.getInt16(4, true), rssi: data.getInt16(6, true),
-      received: data.getUint32(8, true), sent: data.getUint32(12, true),
-      txAir: data.getUint32(16, true), uptime: data.getUint32(20, true),
-      floodSent: data.getUint32(24, true), directSent: data.getUint32(28, true),
-      floodReceived: data.getUint32(32, true), directReceived: data.getUint32(36, true),
-      errorEvents: data.getUint16(40, true),
-      snr: data.getInt16(42, true) / 4,
-      directDuplicates: data.getUint16(44, true), floodDuplicates: data.getUint16(46, true),
-      rxAir: data.byteLength >= 52 ? data.getUint32(48, true) : null,
-      receiveErrors: data.byteLength >= 56 ? data.getUint32(52, true) : null,
-    }
+    return parseRepeaterStatus(push.payload.subarray(7))
   } catch (cause) {
+    if (cause instanceof RetryableRepeaterLoginError) throw cause
     if (dispatched && !rejected) {
       const message = cause instanceof Error ? cause.message : 'The repeater request outcome is unknown.'
+      if (operation === 'login' && stoppedAfterConfirmation) {
+        throw new RetryableRepeaterLoginError(`${message} You can log in again.`, { cause })
+      }
       throw new UncertainRepeaterRequestError(`${message} Reconnect before retrying.`, { cause })
     }
     throw cause

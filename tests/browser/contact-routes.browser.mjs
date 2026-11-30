@@ -69,7 +69,10 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
         } else if (data[0] === 26 || data[0] === 27) {
           changes.push([...data])
           emit([6, 1, 0, 0, 0, 0, 100, 0, 0, 0])
-          if (data[0] === 26) emit([0x85, 0, ...data.slice(1, 7), 1, 0, 0, 0, 1, 2])
+          if (data[0] === 26) {
+            if (window.holdNextRepeaterLogin) window.holdNextRepeaterLogin = false
+            else emit([0x85, 0, ...data.slice(1, 7), 1, 0, 0, 0, 1, 2])
+          }
           else {
             const stats = new Uint8Array(56)
             const view = new DataView(stats.buffer)
@@ -85,6 +88,11 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
             view.setUint32(52, 333, true)
             emit([0x87, 0, ...data.slice(1, 7), ...stats])
           }
+        } else if (data[0] === 50 && data[33] === 1) {
+          changes.push([...data])
+          const tag = [1, 2, 3, time++]
+          emit([6, 1, ...tag, 100, 0, 0, 0])
+          emit([0x8c, 0, ...tag, ...new Uint8Array(48)])
         } else throw Error('Unexpected command')
       } }),
       async open() {}, async close() {},
@@ -330,4 +338,20 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
   await page.getByText('Encrypted password deleted from this browser.').waitFor()
   assert.equal(await unlock.count(), 0)
   assert.equal(await page.evaluate(() => window.radioChanges.length), beforeDelete)
+
+  await page.clock.install()
+  await page.evaluate(() => { window.holdNextRepeaterLogin = true })
+  await password.fill('fixture')
+  const logIn = panel.getByRole('button', { name: 'Log in', exact: true })
+  await logIn.click()
+  await page.waitForFunction((before) => window.radioChanges.length === before + 1, beforeDelete)
+  await page.clock.fastForward(10_100)
+  await panel.getByRole('alert').getByText(/before the timeout. Try logging in again/).waitFor()
+  await password.fill('fixture')
+  await logIn.click()
+  await panel.getByText(/Login reported guest access/).waitFor()
+  await panel.getByRole('button', { name: 'Request status', exact: true }).click()
+  await panel.getByText('0 mV', { exact: true }).waitFor()
+  assert.deepEqual(await page.evaluate((before) => window.radioChanges.slice(before).map(([code]) => code), beforeDelete),
+    [26, 26, 50, 50])
 })

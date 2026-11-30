@@ -36,7 +36,8 @@ import { canPostToRoom, maxRoomTextBytes } from './node-access.ts'
 import type { RemoteNodeAccess } from './node-access.ts'
 import type { RemoteNodeAdmin } from './remote-nodes.ts'
 import { decodeSensorSummary } from './cayenne-lpp.ts'
-import { parseRepeaterNeighborPage, repeaterNeighborRequest, repeaterRequest, UncertainRepeaterRequestError } from './repeater-management.ts'
+import { parseRepeaterNeighborPage, readTaggedRepeaterStatus, repeaterNeighborRequest, repeaterRequest, RetryableRepeaterLoginError,
+  UncertainRepeaterRequestError, verifyRepeaterLogin } from './repeater-management.ts'
 import type { RepeaterLogin, RepeaterNeighborOrder, RepeaterStatus } from './repeater-management.ts'
 import { RememberedRepeaterPasswords } from './remembered-repeater-passwords.ts'
 import { allocateRepeaterCliTag, isRepeaterRebootCommand, repeaterCliCommand, sendRepeaterCli, UncertainRepeaterCliError } from './repeater-cli.ts'
@@ -136,7 +137,7 @@ export class CompanionSession {
   private directCommandPending = false
   private nearbyDiscoveryPending = false
   private repeaterLogin?: { attempt: Attempt; key: string; pathLength: number; pathHex: string; role: RepeaterLogin['role'] }
-  private readonly uncertainRepeaterRequests = new WeakMap<Attempt, Set<string>>()
+  private readonly uncertainRepeaterRequests = new WeakMap<Attempt, Map<string, 'tagged-login' | 'reconnect'>>()
   private readonly repeaterCliTags = new Map<string, Set<string>>()
   readonly #repeaterPasswords: RememberedRepeaterPasswords
   private readonly openScopeStorage: typeof openRadioStorage
@@ -685,11 +686,13 @@ export class CompanionSession {
       ? await this.#repeaterPasswords.revision(radioKey, key).then((revision) => ({ revision }), () => null)
       : null
     signal.throwIfAborted()
+    let verifiedRetry = false
     const reply = await this.runRadioCommand(radioKey, async (link) => {
       const attempt = this.attempt!
-      const uncertain = this.uncertainRepeaterRequests.get(attempt) ?? new Set<string>()
+      const uncertain = this.uncertainRepeaterRequests.get(attempt) ?? new Map()
       this.uncertainRepeaterRequests.set(attempt, uncertain)
-      if (uncertain.has(key)) {
+      const recovery = uncertain.get(key)
+      if (recovery === 'reconnect') {
         throw new Error('A previous reply may arrive late. Reconnect before requesting this operation again.')
       }
       const disconnected = new AbortController()
@@ -707,15 +710,25 @@ export class CompanionSession {
           throw new Error('Log in to this repeater on its current route before requesting status.')
         }
         if (operation === 'login') this.repeaterLogin = undefined
+        else if (recovery === 'tagged-login') return await readTaggedRepeaterStatus(link, key, this.subscribeToPushes, request)
         try {
           const result = await repeaterRequest(link, key, operation, password, this.subscribeToPushes, request)
           if (operation === 'login' && 'role' in result) {
+            if (recovery === 'tagged-login') {
+              // A tagged read verifies current access, while untagged replies can still arrive later.
+              try { await verifyRepeaterLogin(link, key, result.role, this.subscribeToPushes, request) }
+              catch (cause) {
+                request.throwIfAborted()
+                throw new Error('Could not verify repeater access. Try again or reconnect and log in.', { cause })
+              }
+              verifiedRetry = true
+            }
             this.repeaterLogin = { attempt, key, pathLength: target.pathLength, pathHex: target.pathHex, role: result.role }
           }
           return result
         } catch (error) {
           if (error instanceof UncertainRepeaterRequestError) {
-            uncertain.add(key)
+            uncertain.set(key, error instanceof RetryableRepeaterLoginError ? 'tagged-login' : 'reconnect')
           }
           throw error
         }
@@ -724,6 +737,8 @@ export class CompanionSession {
       }
     })
     if (rememberPassword && 'role' in reply) {
+      // The tagged read verifies this radio's access but cannot identify which password the repeater accepted.
+      if (verifiedRetry) return { ...reply, rememberError: 'Access verified. Reconnect and log in to save the password.' }
       try {
         if (!saved) throw new Error('Saved password storage is unavailable.')
         await this.#repeaterPasswords.save(radioKey, key, password, saved.revision, signal)
@@ -744,7 +759,7 @@ export class CompanionSession {
     signal.throwIfAborted()
     return this.runRadioCommand(radioKey, async (link) => {
       const attempt = this.attempt!
-      if (this.uncertainRepeaterRequests.get(attempt)?.has(key)) {
+      if (this.uncertainRepeaterRequests.get(attempt)?.get(key) === 'reconnect') {
         throw new Error('A previous reply may arrive late. Reconnect before requesting this operation again.')
       }
       const login = this.repeaterLogin
@@ -804,7 +819,7 @@ export class CompanionSession {
     signal.throwIfAborted()
     return this.runRadioCommand(radioKey, async (link) => {
       const attempt = this.attempt!
-      if (this.uncertainRepeaterRequests.get(attempt)?.has(key)) {
+      if (this.uncertainRepeaterRequests.get(attempt)?.get(key) === 'reconnect') {
         throw new Error('A previous reply may arrive late. Reconnect before requesting this operation again.')
       }
       const login = this.repeaterLogin
