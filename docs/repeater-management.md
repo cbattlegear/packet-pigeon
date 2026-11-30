@@ -12,17 +12,17 @@ current saved route (or flood if no route is known). The reported guest or
 admin role comes from the repeater. Status is requested separately and never
 automatically. A blank password can use existing access-list authorization; a
 blank guest password can also grant guest access to a new radio.
-Optionally remember a nonempty password after a reported successful login:
-it is kept only in the current tab's memory, scoped to the connected radio and
-repeater, not saved by the app to browser storage, and forgotten on reload or
-tab close. Use **Log in with remembered password** to send a new, route-verified
-login request; nothing is transmitted automatically. Forgetting removes the
-remembered value, not the repeater's access-list entry, and does not cancel an
-already started request. Scripts or extensions with access to the page may read
-the password, and browser copies may remain after forgetting.
-Unchecking the option does not forget an existing remembered value.
-Alternatively, **Encrypted password in this browser** saves an encrypted
-password for a specific radio and repeater across reloads. Enter the password
+Check **Remember password** to save a nonempty password after a successful
+login. The saved password is scoped to the connected radio and repeater and
+survives browser restarts. Use **Log in with remembered password** to send a
+new, route-verified login request. Choose **Forget remembered password** to
+remove this browser's copy. A login already in progress can still reach the repeater.
+The browser stores the password encrypted with a browser-held key. Scripts
+or extensions with access to the app can use that key to read the password.
+Clearing site data also removes the saved password.
+
+**Encrypted password in this browser** offers separate passphrase protection,
+also scoped to the radio and repeater. Enter the password
 and a separate passphrase twice to save it; saving does not transmit or check
 the password. Use **Unlock and log in** and enter the passphrase to send a new
 route-verified login. The app does not store the passphrase or automatically
@@ -34,7 +34,7 @@ password length remain visible.
 Page scripts, extensions or malware with access to the page can read secrets
 while entered or used; the browser may retain copies. Losing the passphrase
 means the app cannot recover the password. Clearing site data removes it, though
-an in-progress save could write it again. Deletion does not clear a tab-only
+an in-progress save could write it again. Deletion does not clear a
 remembered password, revoke repeater access, cancel an already started login,
 or erase browser backups. Browser storage and Web Crypto with tab coordination
 are required.

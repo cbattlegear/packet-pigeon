@@ -13,6 +13,7 @@ import { DirectMessages } from '../integration/direct-messages.ts'
 import { expectedDirectAck } from './direct-message.ts'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import { assertScopeSupported, channelScopeCommand, validateChannelScope } from './channel-scope.ts'
+import { RememberedRepeaterPasswords } from './remembered-repeater-passwords.ts'
 
 const encode = (text) => new TextEncoder().encode(text)
 const response = (...payload) => Uint8Array.of(0x3e, payload.length, 0, ...payload)
@@ -69,6 +70,7 @@ function sessionWith(port, timeoutMs = 1000, options = {}) {
     environment: { secureContext: true, serial: { requestPort: async () => port, getPorts: async () => [] } },
     timeoutMs,
     locks: fixtureLocks(),
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
     ...options,
   })
 }
@@ -386,7 +388,7 @@ test('repeater login and explicit status use verified routes and distinguish rep
   commandCount = port.commands.length
   session.clearRepeaterAccess(key, target)
   assert.equal(port.commands.length, commandCount)
-  assert.equal(session.hasRememberedRepeaterPassword(key, target), true)
+  assert.equal(await session.hasRememberedRepeaterPassword(key, target), true)
   await assert.rejects(session.manageRepeater(key, target, route, 'status', '', signal()), /Log in/)
   await assert.rejects(session.readRepeaterAccessList(key, target, route, signal()), /Log in/)
   await assert.rejects(session.readRepeaterNeighbors(key, target, route, 0, 'newest', signal()), /Log in/)
@@ -437,9 +439,11 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   const ports = [new FixturePort(respond), new FixturePort(respond), new FixturePort(respond)]
   let port = ports[0]
   let nextPort = 0
+  const passwordDb = new IDBFactory()
   const session = new CompanionSession({
     environment: { secureContext: true, serial: { requestPort: async () => ports[nextPort++], getPorts: async () => [] } },
     timeoutMs: 1000, locks: fixtureLocks(),
+    repeaterPasswords: new RememberedRepeaterPasswords(passwordDb),
   })
   await session.connect()
   t.after(() => session.disconnect())
@@ -447,15 +451,17 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   const target = 'bc'.repeat(32)
   const route = { pathLength: 1, pathHex: Buffer.from(contact.slice(36, 100)).toString('hex') }
   const signal = () => new AbortController().signal
-  assert.throws(() => session.resumeRepeater(radio, target, route, signal()), /No repeater password/)
+  await assert.rejects(session.resumeRepeater(radio, target, route, signal()), /No repeater password/)
   await assert.rejects(session.manageRepeater(radio, target, route, 'login', '', signal(), true), /nonempty password/)
   assert.equal(port.commands.filter(([code]) => code === 26).length, 0)
   await session.manageRepeater(radio, target, route, 'login', 'fixture-secret', signal())
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), false)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), false)
   await session.manageRepeater(radio, target, route, 'login', 'fixture-secret', signal(), true)
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), true)
-  assert.equal(session.hasRememberedRepeaterPassword('cd'.repeat(32), target), false)
-  assert.equal(session.hasRememberedRepeaterPassword(radio, 'dd'.repeat(32)), false)
+  const anotherSession = new CompanionSession({ repeaterPasswords: new RememberedRepeaterPasswords(passwordDb) })
+  assert.equal(await anotherSession.hasRememberedRepeaterPassword(radio, target), true)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), true)
+  assert.equal(await session.hasRememberedRepeaterPassword('cd'.repeat(32), target), false)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, 'dd'.repeat(32)), false)
   assert.equal(JSON.stringify(session).includes('fixture-secret'), false)
   assert.equal(JSON.stringify(session.getSnapshot()).includes('fixture-secret'), false)
   const before = port.commands.filter(([code]) => code === 26).length
@@ -469,7 +475,7 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   await session.disconnect()
   await session.connect()
   port = ports[1]
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), true)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), true)
   assert.equal(port.commands.filter(([code]) => code === 26).length, 0)
   await session.resumeRepeater(radio, target, route, signal())
   assert.deepEqual(port.commands.filter(([code]) => code === 26).at(-1),
@@ -491,21 +497,21 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   await session.connect()
   port = ports[2]
   mode = 'success'
-  session.forgetRepeaterPassword(radio, target)
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), false)
-  assert.throws(() => session.resumeRepeater(radio, target, route, signal()), /No repeater password/)
+  await anotherSession.forgetRepeaterPassword(radio, target)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), false)
+  await assert.rejects(session.resumeRepeater(radio, target, route, signal()), /No repeater password/)
   mode = 'reject'
   await assert.rejects(session.manageRepeater(radio, target, route, 'login', 'wrong', signal(), true), /rejected/)
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), false)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), false)
   mode = 'hold'
   release = undefined
   const login = session.manageRepeater(radio, target, route, 'login', 'fixture-secret', signal(), true)
   await waitFor(() => release)
   assert.throws(() => session.clearRepeaterAccess(radio, target), /Wait for the current radio action/)
-  session.forgetRepeaterPassword(radio, target)
+  await anotherSession.forgetRepeaterPassword(radio, target)
   release()
   await login
-  assert.equal(session.hasRememberedRepeaterPassword(radio, target), false)
+  assert.equal(await session.hasRememberedRepeaterPassword(radio, target), false)
   session.clearRepeaterAccess(radio, target)
   await assert.rejects(session.manageRepeater(radio, target, route, 'status', '', signal()), /Log in/)
 })

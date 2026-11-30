@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { CompanionSession } from '../radio/companion-session.ts'
 import { repeaterNeighborOrders } from '../radio/repeater-management.ts'
@@ -62,7 +62,9 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
   const [error, setError] = useState('')
   const [rebootNotice, setRebootNotice] = useState('')
   const [rememberPassword, setRememberPassword] = useState(false)
-  const [remembered, setRemembered] = useState(() => session.hasRememberedRepeaterPassword(radioKey, contact.publicKey))
+  const [remembered, setRemembered] = useState(false)
+  const [rememberLookupFailed, setRememberLookupFailed] = useState(false)
+  const [forgetting, setForgetting] = useState(false)
   const password = useRef<HTMLInputElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -88,6 +90,27 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
   const mappableNeighbors = resolvedNeighbors.filter(({ matches }) => matches.length === 1 && mapPosition(matches[0].position))
 
   useEffect(() => () => request.current?.abort(new Error('Stopped waiting for the repeater.')), [])
+
+  const refreshRemembered = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const saved = await session.hasRememberedRepeaterPassword(radioKey, contact.publicKey)
+      if (!signal?.aborted) {
+        setRemembered(saved)
+        setRememberLookupFailed(false)
+      }
+      return true
+    } catch {
+      if (!signal?.aborted) setRememberLookupFailed(true)
+      return false
+    }
+  }, [session, radioKey, contact.publicKey])
+
+  useEffect(() => {
+    if (!open || !showLogin) return
+    const check = new AbortController()
+    void refreshRemembered(check.signal)
+    return () => check.abort()
+  }, [open, showLogin, refreshRemembered])
 
   useLayoutEffect(() => {
     const panel = dialog.current
@@ -143,17 +166,33 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
             await browserRepeaterCredentialVault().unlock(radioKey, contact.publicKey, secret, controller.signal), controller.signal)
           : await session.manageRepeater(radioKey, contact.publicKey, currentRoute, operation, secret, controller.signal, remember)
       if (operation !== 'status' && 'role' in result) {
-        setRemembered(session.hasRememberedRepeaterPassword(radioKey, contact.publicKey))
+        if ('rememberError' in result && result.rememberError) setError(result.rememberError)
         setEditingLogin(false)
         setRememberPassword(false)
         setLogin(result)
       }
       if (operation === 'status' && 'batteryMv' in result) setStatus(result)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The repeater request failed.')
+      if (operation !== 'resume' || controller.signal.aborted || await refreshRemembered(controller.signal)) {
+        setError(reason instanceof Error ? reason.message : 'The repeater request failed.')
+      }
     } finally {
       if (request.current === controller) request.current = null
       setPending(false)
+    }
+  }
+
+  async function forgetPassword() {
+    setForgetting(true)
+    setError('')
+    try {
+      await session.forgetRepeaterPassword(radioKey, contact.publicKey)
+      setRemembered(false)
+      setRememberLookupFailed(false)
+    } catch {
+      setError('This browser could not remove the remembered password.')
+    } finally {
+      setForgetting(false)
     }
   }
 
@@ -264,23 +303,24 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
             <label className="contact-checkbox repeater-remember">
               <input type="checkbox" checked={rememberPassword} disabled={blocked}
                 onChange={(event) => setRememberPassword(event.currentTarget.checked)} />
-              Remember password for this tab
+              Remember password
             </label>
             <button type="submit" className="repeater-primary" disabled={blocked}>{pending ? 'Logging in…' : 'Log in'}</button>
           </form>
+          {rememberLookupFailed && <div>
+            <p role="alert">Can’t check for a remembered password. Allow site storage and try again, or enter the repeater password.</p>
+            <button type="button" onClick={() => void refreshRemembered()}>Check saved password again</button>
+          </div>}
           {remembered && <div className="repeater-remembered">
-            <button type="button" disabled={blocked}
+            <button type="button" disabled={blocked || forgetting}
               onClick={() => { if (password.current) password.current.value = ''; void run('resume') }}>Log in with remembered password</button>
-            <button type="button" onClick={() => {
-              session.forgetRepeaterPassword(radioKey, contact.publicKey)
-              setRemembered(false)
-            }}>Forget remembered password</button>
+            <button type="button" disabled={forgetting} onClick={() => void forgetPassword()}>Forget remembered password</button>
           </div>}
           <RepeaterCredentialStorage radioKey={radioKey} contactKey={contact.publicKey} disabled={blocked}
             onUnlock={(phrase) => { if (password.current) password.current.value = ''; void run('vault', phrase) }} />
           <details className="repeater-help">
             <summary>Sign-in help</summary>
-            <p>Leave the password blank to try existing access or passwordless guest access. A remembered password stays in this tab until reload or close.</p>
+            <p>Leave the password blank to try existing access or passwordless guest access. A remembered password is saved in this browser.</p>
           </details>
           {login && <button type="button" onClick={() => setEditingLogin(false)}>Back to management</button>}
         </div>}
