@@ -68,7 +68,6 @@ export default function MapWorkspace({
   const [locationMessage, setLocationMessage] = useState('')
   const [fileMessage, setFileMessage] = useState('')
   const [loadingFile, setLoadingFile] = useState(false)
-  const [useTiles, setUseTiles] = useState(false)
   const [tileError, setTileError] = useState(false)
   const [focus, setFocus] = useState<Coordinates | readonly Coordinates[] | null>(null)
   const [picking, setPicking] = useState<PointToPick | 'share' | null>(null)
@@ -238,17 +237,6 @@ export default function MapWorkspace({
             {Object.entries(sourceTitles).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
           </select>
         </label>
-        <label><span id="map-basemap-label">Base map</span>
-          <select value={useTiles ? 'osm' : 'grid'} aria-labelledby="map-basemap-label"
-            aria-describedby="tile-privacy"
-            title="OpenStreetMap receives requests for the area you view." onChange={(event) => {
-            setTileError(false)
-            setUseTiles(event.currentTarget.value === 'osm')
-          }}>
-            <option value="grid">Offline world map</option>
-            <option value="osm">OpenStreetMap</option>
-          </select>
-        </label>
         <details className="map-tool-menu"><summary>Map actions</summary><div className="map-tool-items">
         <button type="button" onClick={locate} disabled={locating}>
           {locating ? 'Finding location…' : 'Show my location'}
@@ -260,7 +248,6 @@ export default function MapWorkspace({
         }}>Clear my location</button>}
         </div></details>
       </div>
-      <p className="visually-hidden" id="tile-privacy">Selecting OpenStreetMap sends the viewed area to its tile service.</p>
       {source === 'discovery' && <p className="map-help"><a href="#discovery">Browse discovery history and radio paths</a></p>}
       {tileError && <p role="status" className="map-notice">Map tiles could not load. Node and terrain layers are still available.</p>}
       {locationMessage && <p role="status" className="map-help">{locationMessage}</p>}
@@ -275,7 +262,6 @@ export default function MapWorkspace({
             selectedKey={selection}
             self={self}
             focus={focus}
-            useTiles={useTiles}
             profile={profile}
             picking={picking !== null}
             layers={coverage}

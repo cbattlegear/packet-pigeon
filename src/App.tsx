@@ -191,6 +191,18 @@ function App() {
   useEffect(() => messageSync.startAutomaticSync(cache.subscribe), [])
   useEffect(() => { void session.restore() }, [])
 
+  useEffect(() => {
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') directMessages.flushDrafts()
+    }
+    document.addEventListener('visibilitychange', flushWhenHidden)
+    window.addEventListener('pagehide', directMessages.flushDrafts)
+    return () => {
+      document.removeEventListener('visibilitychange', flushWhenHidden)
+      window.removeEventListener('pagehide', directMessages.flushDrafts)
+    }
+  }, [])
+
   useEffect(() => messageSync.subscribeToSavedReceipts((key) => {
     if (directMessages.getSnapshot().key === key) void directMessages.load(key)
   }), [])
@@ -315,13 +327,28 @@ function App() {
   }, [snapshot.device?.publicKey])
 
   useEffect(() => {
-    if (!messageStatus.syncing && !messageStatus.pending && !directStatus.activeId && !directStatus.pending) return
+    let listening = false
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault()
     }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [messageStatus.syncing, messageStatus.pending, directStatus.activeId, directStatus.pending])
+    const updateWarning = () => {
+      const { syncing, pending: pendingSync } = messageSync.getSnapshot()
+      const { activeId, pending } = directMessages.getSnapshot()
+      const needed = syncing || pendingSync || activeId !== null || pending > 0
+      if (needed === listening) return
+      if (needed) window.addEventListener('beforeunload', warn)
+      else window.removeEventListener('beforeunload', warn)
+      listening = needed
+    }
+    const unsubscribeSync = messageSync.subscribe(updateWarning)
+    const unsubscribeDirect = directMessages.subscribe(updateWarning)
+    updateWarning()
+    return () => {
+      unsubscribeSync()
+      unsubscribeDirect()
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [])
 
   function showPathOnMap(path: MapPath) {
     setDisplayPath(path)

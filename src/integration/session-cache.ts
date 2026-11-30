@@ -45,6 +45,9 @@ export class SessionCache {
   private storage?: Awaited<ReturnType<typeof openRadioStorage>>
   private status: CacheStatus = { pending: 0, saving: false, error: null }
   private savedContacts?: CompanionSnapshot['contacts']
+  private savedContactContents?: string
+  private savedDeviceName?: string
+  private radioKey?: RadioKey
   private savedChannels?: CompanionSnapshot['channels']
   private phase: CompanionSnapshot['phase'] = 'idle'
 
@@ -89,6 +92,8 @@ export class SessionCache {
   private capture(snapshot: CompanionSnapshot) {
     if (snapshot.phase === 'handshake' && this.phase !== 'handshake') {
       this.savedContacts = undefined
+      this.savedContactContents = undefined
+      this.savedDeviceName = undefined
       this.savedChannels = undefined
       this.seenReceipts.clear()
     }
@@ -102,12 +107,34 @@ export class SessionCache {
       this.setStatus({ error: error instanceof Error ? error.message : 'Invalid radio identity.' })
       return
     }
+    if (this.radioKey !== key) {
+      this.radioKey = key
+      this.savedContacts = undefined
+      this.savedContactContents = undefined
+      this.savedDeviceName = undefined
+      this.savedChannels = undefined
+      this.seenReceipts.clear()
+    }
 
     const stage = snapshot.progress?.stage
-    if (this.savedContacts !== snapshot.contacts
-      && (stage === 'channels' || stage === 'messages' || snapshot.phase === 'ready')) {
-      this.savedContacts = snapshot.contacts
-      this.enqueue(key, { contacts: snapshot.contacts.map(storedContact), contactsCapturedAt: Date.now() })
+    if (stage === 'channels' || stage === 'messages' || snapshot.phase === 'ready') {
+      const profile: RadioUpdate = {}
+      if (this.savedContacts !== snapshot.contacts) {
+        this.savedContacts = snapshot.contacts
+        const contacts = snapshot.contacts.map(storedContact)
+        const contents = JSON.stringify(contacts)
+        if (contents !== this.savedContactContents) {
+          this.savedContactContents = contents
+          profile.contacts = contacts
+          profile.contactsCapturedAt = Date.now()
+        }
+      }
+      const name = snapshot.device.name?.trim()
+      if (name && name !== this.savedDeviceName) {
+        this.savedDeviceName = name
+        profile.deviceName = name
+      }
+      if (Object.keys(profile).length) this.enqueue(key, profile)
     }
     if (this.savedChannels !== snapshot.channels && (stage === 'messages' || snapshot.phase === 'ready')) {
       this.savedChannels = snapshot.channels

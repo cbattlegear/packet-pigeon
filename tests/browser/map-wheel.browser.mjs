@@ -15,6 +15,7 @@ test('map wheel zoom stays bounded, pointer-anchored and separate from page scro
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   page.setDefaultTimeout(8000)
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({ status: 503 }))
   await page.goto(`${server.resolvedUrls.local[0]}#map`)
 
   const map = page.getByRole('region', { name: 'Node and terrain map' })

@@ -12,8 +12,8 @@ import { directTextBytes, maxDirectTextBytes } from '../radio/direct-message.ts'
 import { channelTextBytes, channelTextLimit } from '../radio/channel-message.ts'
 import { routeLabel } from '../radio/rx-packet.ts'
 import { channelSender } from '../channels/senders.ts'
-import { openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
-import type { DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
+import type { CachedRadio, DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
 import type { Coordinates } from '../map/nodes.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
 import { ShareModal } from '../sharing/ShareDialogs.tsx'
@@ -158,7 +158,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
     ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const last = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const [offlineChoice, setOfflineChoice] = useState<RadioKey | '' | null>(null)
-  const [keys, setKeys] = useState<RadioKey[]>([])
+  const [keys, setKeys] = useState<CachedRadio[]>([])
   const [loadError, setLoadError] = useState('')
   const [selection, setSelection] = useState<{ key: RadioKey; id: string; searchTarget?: SearchTarget } | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -214,7 +214,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
       try {
         const storage = await openRadioStorage()
         try {
-          const saved = await storage.listRadioKeys()
+          const saved = await storage.listRadios()
           if (active) {
             setKeys(saved)
             setLoadError('')
@@ -253,10 +253,10 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
             {!live && (
               <label className="chat-radio">Cached radio
                 <select value={radioKey ?? ''} onChange={(event) => {
-                  setOfflineChoice(keys.find((key) => key === event.currentTarget.value) ?? '')
+                  setOfflineChoice(keys.find(({ key }) => key === event.currentTarget.value)?.key ?? '')
                 }}>
                   <option value="">Select a saved radio</option>
-                  {keys.map((key) => <option key={key} value={key}>{key}</option>)}
+                  {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
                 </select>
               </label>
             )}
@@ -829,7 +829,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   }
 
   function updateDraft(text: string) {
-    void direct.saveDraft(radioKey, conversation.id, text, preferences.saveDrafts).catch(() => {})
+    direct.editDraft(radioKey, conversation.id, text, preferences.saveDrafts)
   }
 
   function insertInDraft(text: string) {
@@ -1034,6 +1034,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
               aria-activedescendant={suggestions.length ? `${mentionListId}-${highlight}` : undefined}
               onFocus={(event) => trackMentionCaret(event.currentTarget)}
               onBlur={() => {
+                direct.flushDraft(radioKey, conversation.id)
                 composingMention.current = false
                 setMentionCaret(null)
               }}

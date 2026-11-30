@@ -68,6 +68,41 @@ async function fixture(open) {
   return { factory, source, direct, openStorage }
 }
 
+test('coalesces typing into one draft write and shares a save already in progress', async (t) => {
+  const writes = []
+  const { direct } = await fixture(async (factory) => {
+    const storage = await openRadioStorage(factory)
+    return { ...storage, update: (radio, update) => {
+      if (update.draft) writes.push(update.draft)
+      return storage.update(radio, update)
+    } }
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const id = `direct:${recipient}`
+  for (const text of ['h', 'he', 'hey']) direct.editDraft(key, id, text)
+  assert.equal(direct.getSnapshot().pending, 1)
+  assert.equal(direct.draft(key, id), 'hey')
+  t.mock.timers.tick(349)
+  assert.equal(writes.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(direct.getSnapshot().pending, 1)
+  await direct.saveDraft(key, id, 'hey')
+  assert.equal(direct.getSnapshot().pending, 0)
+  assert.deepEqual(writes, [{ conversationId: id, text: 'hey' }])
+  direct.editDraft(key, id, 'before blur')
+  direct.flushDraft(key, id)
+  await direct.saveDraft(key, id, 'before blur')
+  assert.equal(writes.length, 2)
+  direct.editDraft(key, id, 'change before disabling autosave')
+  assert.equal(direct.getSnapshot().pending, 1)
+  direct.editDraft(key, id, 'only in this tab', false)
+  assert.equal(direct.getSnapshot().pending, 0)
+  direct.flushDrafts()
+  t.mock.timers.tick(350)
+  assert.equal(writes.length, 2)
+  assert.equal(direct.draft(key, id), 'only in this tab')
+})
+
 test('DM reactions use native wire text and normal ACK/retry tracking without touching drafts', async () => {
   const { direct, source, openStorage } = await fixture()
   const storage = await openStorage()

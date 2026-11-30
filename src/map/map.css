@@ -123,7 +123,6 @@
   font-family: inherit;
 }
 
-.map-land { fill: light-dark(#e9e8d9, #252e31); stroke: light-dark(#afbdae, #495554); }
 .node-map .leaflet-control :is(a, .leaflet-control-scale-line) {
   color: var(--ink);
   background: var(--raised);

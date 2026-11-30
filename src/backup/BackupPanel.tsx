@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CompanionSnapshot, SyncMaintenanceMessages } from '../radio/companion-session.ts'
 import type { IdentityRecoveryPreparation } from '../radio/identity-backup.ts'
-import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { RadioKey } from '../storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
+import type { CachedRadio, RadioKey } from '../storage/index.ts'
 import { exportBackup, exportLocalArchive, restoreBackup } from './device-backup.ts'
 import type { BackupResult, BackupSession } from './device-backup.ts'
 import { backupOptions, maxBackupBytes, parseBackup } from './model.ts'
@@ -66,7 +66,7 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
   canPurge: boolean
   onCacheChanged: (key: RadioKey, purged?: boolean) => void
 }) {
-  const [keys, setKeys] = useState<RadioKey[]>([])
+  const [keys, setKeys] = useState<CachedRadio[]>([])
   const [choice, setChoice] = useState<RadioKey | '' | null>(null)
   const [revision, setRevision] = useState(0)
   const [exportSelection, setExportSelection] = useState(defaultExport)
@@ -84,7 +84,9 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
   const liveKey = snapshot.phase === 'ready' && snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const lastKey = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const key = liveKey ?? (choice === null ? lastKey : choice || null)
-  const selectedLabel = liveKey ? snapshot.device?.name || liveKey.slice(0, 12) : key?.slice(0, 12) ?? ''
+  const selectedRadio = keys.find((radio) => radio.key === key)
+  const selectedLabel = liveKey ? snapshot.device?.name || liveKey.slice(0, 12)
+    : selectedRadio ? cachedRadioLabel(selectedRadio) : key?.slice(0, 12) ?? ''
   const disabled = !key || busy || radioBusy
   const offline = snapshot.phase === 'idle' || snapshot.phase === 'error'
   const exportable = backupOptions.map(([section]) => section).filter((section) => liveKey !== null || section === 'regions')
@@ -94,7 +96,7 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
   const selectedImport = new Set(availableImport.filter((section) => importSelection.has(section)))
   const replacingIdentity = selectedImport.has('identity') && preview?.fields.identity !== liveKey
   const needsPreparation = replacingIdentity && preparation?.radioKey !== liveKey
-  const knownCache = key !== null && keys.includes(key)
+  const knownCache = key !== null && keys.some((radio) => radio.key === key)
 
   useEffect(() => {
     let active = true
@@ -102,7 +104,7 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
       try {
         const storage = await openRadioStorage()
         try {
-          const keys = await storage.listRadioKeys()
+          const keys = await storage.listRadios()
           if (active) setKeys(keys)
         } finally { storage.close() }
       } catch (error) {
@@ -242,11 +244,11 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
     {liveKey ? <p>Connected radio {selectedLabel} · {liveKey.slice(0, 12)}</p> : (
       <label className="backup-radio">Backup cache radio<select value={key ?? ''} disabled={busy} onChange={(event) => {
         const value = event.currentTarget.value
-        setChoice(keys.find((key) => key === value) ?? '')
+        setChoice(keys.find(({ key }) => key === value)?.key ?? '')
       }}>
         <option value="">Select a saved radio</option>
-        {lastKey && !keys.includes(lastKey) && <option value={lastKey}>{lastKey}</option>}
-        {keys.map((key) => <option key={key} value={key}>{key}</option>)}
+        {lastKey && !keys.some((radio) => radio.key === lastKey) && <option value={lastKey}>{cachedRadioLabel({ key: lastKey, name: snapshot.device?.name })}</option>}
+        {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
       </select></label>
     )}
     <details>

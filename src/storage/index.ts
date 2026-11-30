@@ -138,6 +138,7 @@ export type StoredTelemetry = {
 }
 
 export type RadioData = {
+  deviceName?: string
   scopeRecovery?: boolean
   channelScopes?: ChannelScopeSetting[]
   regionTransportKeys?: StoredRegionKey[]
@@ -162,6 +163,7 @@ export type RadioData = {
 }
 
 export type RadioUpdate = {
+  deviceName?: string
   scopeRecovery?: boolean
   channelScope?: ChannelScopeSetting
   regionTransportKeys?: readonly StoredRegionKey[]
@@ -199,6 +201,40 @@ export class RadioStorageError extends Error {
 
 const databaseName = 'packet-pigeon'
 const storeName = 'radios'
+const profileStoreName = 'radioProfiles'
+type RadioProfile = Pick<RadioData, 'contacts' | 'contactsCapturedAt' | 'deviceName'>
+type RadioBody = Omit<RadioData, keyof RadioProfile>
+const emptyRadioBody: RadioBody = { channels: [], messages: [], drafts: [], preferences: null }
+const emptyRadioProfile: RadioProfile = { contacts: [] }
+
+export type CachedRadio = { key: RadioKey; name?: string }
+
+export function cachedRadioLabel({ key, name }: CachedRadio) {
+  return name ? `${name} · ${key.slice(0, 8)}` : `Radio ${key.slice(0, 8)}…${key.slice(-4)}`
+}
+
+function radioBody({ contacts: _contacts, contactsCapturedAt: _capturedAt, deviceName: _name, ...body }: RadioData): RadioBody {
+  return body
+}
+
+function mergeProfile(current: RadioProfile, update: RadioUpdate): RadioProfile {
+  const { contacts, contactsCapturedAt, deviceName } = update
+  const next = { ...current }
+  if (contacts) {
+    next.contacts = contacts.map(({ publicKey, name, details }) => ({
+      publicKey, name, ...(details ? {
+        details: {
+          type: details.type, flags: details.flags, pathLength: details.pathLength, pathHex: details.pathHex,
+          lastAdvertisedAt: details.lastAdvertisedAt, latitude: details.latitude,
+          longitude: details.longitude, lastModifiedAt: details.lastModifiedAt,
+        },
+      } : {}),
+    }))
+    if (contactsCapturedAt !== undefined) next.contactsCapturedAt = contactsCapturedAt
+  }
+  if (deviceName?.trim()) next.deviceName = deviceName.trim()
+  return next
+}
 
 type ReactionProjection = {
   fingerprint: string
@@ -258,8 +294,8 @@ export function radioKeyFromPublicKey(publicKey: string): RadioKey {
   return publicKey.toLowerCase() as RadioKey
 }
 
-function mergeUpdate(current: RadioData, update: RadioUpdate): RadioData {
-  const { contacts, channels, messages, draft, preferences, contactPreference, discovery, directSendOptions } = update
+function mergeUpdate(current: RadioBody, update: RadioUpdate): RadioBody {
+  const { channels, messages, draft, preferences, contactPreference, discovery, directSendOptions } = update
   const next = { ...current }
   if (update.scopeRecovery !== undefined) {
     if (typeof update.scopeRecovery !== 'boolean') throw new RadioStorageError('update', 'Invalid scope recovery marker.')
@@ -269,18 +305,6 @@ function mergeUpdate(current: RadioData, update: RadioUpdate): RadioData {
   if (update.resetChannelRetention !== undefined) {
     if (update.resetChannelRetention !== true) throw new RadioStorageError('update', 'Invalid retention reset.')
     next.channelRetention = []
-  }
-  if (contacts) {
-    next.contacts = contacts.map(({ publicKey, name, details }) => ({
-      publicKey, name, ...(details ? {
-        details: {
-          type: details.type, flags: details.flags, pathLength: details.pathLength, pathHex: details.pathHex,
-          lastAdvertisedAt: details.lastAdvertisedAt, latitude: details.latitude,
-          longitude: details.longitude, lastModifiedAt: details.lastModifiedAt,
-        },
-      } : {}),
-    }))
-    if (update.contactsCapturedAt !== undefined) next.contactsCapturedAt = update.contactsCapturedAt
   }
   if (channels) {
     next.channels = channels.map(({ index, name }) => ({ index, name }))
@@ -481,7 +505,7 @@ export function validChannelScopeSettings(value: unknown): value is ChannelScope
   return true
 }
 
-function pruneChannelMessages(data: RadioData, now: number, radio: string) {
+function pruneChannelMessages(data: RadioBody, now: number, radio: string) {
   if (data.channelRetention === undefined) return { data, removed: 0 }
   if (!validChannelRetentionSettings(data.channelRetention)) {
     throw new RadioStorageError('update', `Invalid saved channel retention settings for radio ${radio.slice(0, 12)}.`)
@@ -763,8 +787,10 @@ function runTransaction<T>(
     store: IDBObjectStore,
     finish: (value: T) => void,
     abort: (error: unknown) => void,
+    transaction: IDBTransaction,
   ) => void,
   strict = false,
+  withProfiles = false,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const failure = mode === 'readonly'
@@ -772,7 +798,8 @@ function runTransaction<T>(
       : new RadioStorageError('write', 'Could not save radio data. The previous cache was not changed.')
     let transaction: IDBTransaction
     try {
-      transaction = db.transaction(storeName, mode, strict ? { durability: 'strict' } : undefined)
+      transaction = db.transaction(withProfiles ? [storeName, profileStoreName] : storeName, mode,
+        strict ? { durability: 'strict' } : undefined)
     } catch {
       reject(failure)
       return
@@ -791,11 +818,18 @@ function runTransaction<T>(
     try {
       action(transaction.objectStore(storeName), (value) => {
         transaction.oncomplete = () => resolve(value)
-      }, abort)
+      }, abort, transaction)
     } catch (error) {
       abort(error)
     }
   })
+}
+
+function readRadioRow(store: IDBObjectStore, transaction: IDBTransaction, key: RadioKey,
+  done: (data: RadioData | null) => void) {
+  const body = store.get(key)
+  const profile = transaction.objectStore(profileStoreName).get(key)
+  profile.onsuccess = () => done(body.result ? { ...body.result, ...(profile.result ?? emptyRadioProfile) } : null)
 }
 
 export async function openRadioStorage(factory?: IDBFactory) {
@@ -807,7 +841,7 @@ export async function openRadioStorage(factory?: IDBFactory) {
         reject(new RadioStorageError('unavailable', 'IndexedDB is unavailable in this browser.'))
         return
       }
-      request = indexedDB.open(databaseName, 1)
+      request = indexedDB.open(databaseName, 2)
     } catch {
       reject(new RadioStorageError('open', 'Could not open the radio cache.'))
       return
@@ -817,7 +851,29 @@ export async function openRadioStorage(factory?: IDBFactory) {
       blocked = true
       reject(new RadioStorageError('blocked', 'Close the other tab using the radio cache and retry.'))
     }
-    request.onupgradeneeded = () => request.result.createObjectStore(storeName)
+    request.onupgradeneeded = (event) => {
+      const db = request.result
+      const profiles = db.createObjectStore(profileStoreName)
+      profiles.createIndex('deviceName', 'deviceName')
+      if (event.oldVersion === 0) {
+        db.createObjectStore(storeName)
+        return
+      }
+      const existing = request.transaction!.objectStore(storeName).openCursor()
+      existing.onsuccess = () => {
+        const cursor = existing.result
+        if (!cursor) return
+        const row: RadioData = cursor.value
+        const { contacts, contactsCapturedAt, deviceName } = row
+        profiles.put({
+          contacts: contacts ?? [],
+          ...(contactsCapturedAt !== undefined ? { contactsCapturedAt } : {}),
+          ...(deviceName ? { deviceName } : {}),
+        }, cursor.key)
+        cursor.update(radioBody(row))
+        cursor.continue()
+      }
+    }
     request.onerror = () => reject(new RadioStorageError('open', 'Could not open the radio cache.'))
     request.onsuccess = () => {
       const connection = request.result
@@ -829,6 +885,23 @@ export async function openRadioStorage(factory?: IDBFactory) {
       resolve(connection)
     }
   })
+
+  const project = (data: RadioData, key: RadioKey) => projectRadioData(data, key, factory ?? globalThis.indexedDB)
+  function changeMessage(key: RadioKey, change: (current: RadioData) => DirectChangeResult) {
+    const normalized = radioKeyFromPublicKey(key)
+    return runTransaction<DirectChangeResult>(db, 'readwrite', (store, finish, abort, transaction) => {
+      readRadioRow(store, transaction, normalized, (row) => {
+        try {
+          const current = row ?? { ...emptyRadioBody, ...emptyRadioProfile }
+          const result = change(current)
+          if (result.data !== current) store.put(radioBody(result.data), normalized)
+          finish(result)
+        } catch (error) {
+          abort(error)
+        }
+      })
+    }, false, true).then(async (result) => ({ ...result, data: await project(result.data, key) }))
+  }
 
   return {
     close: () => db.close(),
@@ -842,14 +915,31 @@ export async function openRadioStorage(factory?: IDBFactory) {
         }
       }
     }),
-    read: (key: RadioKey) => runTransaction<RadioData | null>(db, 'readonly', (store, finish) => {
-      const request = store.get(radioKeyFromPublicKey(key))
-      request.onsuccess = () => finish(request.result ?? null)
-    }).then((data) => data ? projectRadioData(data, key, factory ?? globalThis.indexedDB) : null),
-    purge: (key: RadioKey) => runTransaction<void>(db, 'readwrite', (store, finish) => {
-      const request = store.delete(radioKeyFromPublicKey(key))
-      request.onsuccess = () => finish(undefined)
-    }),
+    listRadios: () => runTransaction<CachedRadio[]>(db, 'readonly', (store, finish, abort, transaction) => {
+      const keys = store.getAllKeys()
+      const names = new Map<IDBValidKey, string>()
+      const request = transaction.objectStore(profileStoreName).index('deviceName').openKeyCursor()
+      request.onsuccess = () => {
+        try {
+          const cursor = request.result
+          if (cursor) {
+            names.set(cursor.primaryKey, String(cursor.key))
+            cursor.continue()
+          } else {
+            finish(keys.result.map((id) => ({ key: radioKeyFromPublicKey(String(id)), name: names.get(id) })))
+          }
+        } catch (error) { abort(error) }
+      }
+    }, false, true),
+    read: (key: RadioKey) => runTransaction<RadioData | null>(db, 'readonly', (store, finish, _abort, transaction) => {
+      readRadioRow(store, transaction, radioKeyFromPublicKey(key), finish)
+    }, false, true).then((data) => data ? project(data, key) : null),
+    purge: (key: RadioKey) => runTransaction<void>(db, 'readwrite', (store, finish, _abort, transaction) => {
+      const normalized = radioKeyFromPublicKey(key)
+      store.delete(normalized)
+      transaction.objectStore(profileStoreName).delete(normalized)
+      finish(undefined)
+    }, false, true),
     pruneChannelMessages: (now: number) => runTransaction<number>(db, 'readwrite', (store, finish, abort) => {
       if (!Number.isFinite(now) || now < 0) throw new RadioStorageError('update', 'Invalid retention cleanup time.')
       let removed = 0
@@ -861,7 +951,7 @@ export async function openRadioStorage(factory?: IDBFactory) {
             finish(removed)
             return
           }
-          const result = pruneChannelMessages(cursor.value as RadioData, now, String(cursor.key))
+          const result = pruneChannelMessages(cursor.value as RadioBody, now, String(cursor.key))
           if (result.removed) cursor.update(result.data)
           removed += result.removed
           cursor.continue()
@@ -870,65 +960,31 @@ export async function openRadioStorage(factory?: IDBFactory) {
         }
       }
     }),
-    update: (key: RadioKey, update: RadioUpdate) => runTransaction<void>(
-      db,
-      'readwrite',
-      (store, finish, abort) => {
-        const normalized = radioKeyFromPublicKey(key)
+    update: (key: RadioKey, update: RadioUpdate) => {
+      const { contacts, contactsCapturedAt, deviceName, ...body } = update
+      const withProfile = contacts !== undefined || deviceName !== undefined
+      const normalized = radioKeyFromPublicKey(key)
+      return runTransaction<void>(db, 'readwrite', (store, finish, abort, transaction) => {
         const request = store.get(normalized)
         request.onsuccess = () => {
           try {
-            const current: RadioData = request.result ?? {
-              contacts: [], channels: [], messages: [], drafts: [], preferences: null,
+            if (!request.result || Object.keys(body).length) store.put(mergeUpdate(request.result ?? emptyRadioBody, body), normalized)
+            if (!withProfile) { finish(undefined); return }
+            const profiles = transaction.objectStore(profileStoreName)
+            const profile = profiles.get(normalized)
+            profile.onsuccess = () => {
+              try {
+                profiles.put(mergeProfile(profile.result ?? emptyRadioProfile, { contacts, contactsCapturedAt, deviceName }), normalized)
+                finish(undefined)
+              } catch (error) { abort(error) }
             }
-            store.put(mergeUpdate(current, update), normalized)
-            finish(undefined)
-          } catch (error) {
-            abort(error)
-          }
+          } catch (error) { abort(error) }
         }
-      },
-      update.scopeRecovery !== undefined,
-    ),
-    changeDirect: (key: RadioKey, change: DirectChange) => runTransaction<DirectChangeResult>(
-      db,
-      'readwrite',
-      (store, finish, abort) => {
-        const normalized = radioKeyFromPublicKey(key)
-        const request = store.get(normalized)
-        request.onsuccess = () => {
-          try {
-            const current: RadioData = request.result ?? {
-              contacts: [], channels: [], messages: [], drafts: [], preferences: null,
-            }
-            const result = directChange(current, change)
-            if (result.data !== current) store.put(result.data, normalized)
-            finish(result)
-          } catch (error) {
-            abort(error)
-          }
-        }
-      },
-    ).then(async (result) => ({ ...result, data: await projectRadioData(result.data, key, factory ?? globalThis.indexedDB) })),
-    changeChannelMessage: (key: RadioKey, change: ChannelMessageChange) => runTransaction<DirectChangeResult>(
-      db,
-      'readwrite',
-      (store, finish, abort) => {
-        const normalized = radioKeyFromPublicKey(key)
-        const request = store.get(normalized)
-        request.onsuccess = () => {
-          try {
-            const current: RadioData = request.result ?? {
-              contacts: [], channels: [], messages: [], drafts: [], preferences: null,
-            }
-            const result = channelMessageChange(current, change)
-            if (result.data !== current) store.put(result.data, normalized)
-            finish(result)
-          } catch (error) {
-            abort(error)
-          }
-        }
-      },
-    ).then(async (result) => ({ ...result, data: await projectRadioData(result.data, key, factory ?? globalThis.indexedDB) })),
+      }, update.scopeRecovery !== undefined, withProfile)
+    },
+    changeDirect: (key: RadioKey, change: DirectChange) =>
+      changeMessage(key, (current) => directChange(current, change)),
+    changeChannelMessage: (key: RadioKey, change: ChannelMessageChange) =>
+      changeMessage(key, (current) => channelMessageChange(current, change)),
   }
 }

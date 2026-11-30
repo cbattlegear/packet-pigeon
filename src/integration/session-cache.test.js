@@ -63,21 +63,23 @@ test('persists completed syncs and retries original receipts under their capture
   }
 
   session.emit({ phase: 'handshake' })
-  session.emit({ phase: 'syncing', device: { publicKey: firstKey }, progress: { stage: 'contacts' }, contacts: [contact] })
+  session.emit({ phase: 'syncing', device: { publicKey: firstKey, name: 'Base' }, progress: { stage: 'contacts' }, contacts: [contact] })
   assert.equal(cache.getSnapshot().pending, 0, 'partial contacts must not replace the cache')
   session.emit({ progress: { stage: 'channels' } })
   await waitFor(() => cache.getSnapshot().error !== null)
   session.emit({ channels: [{ index: 0, name: 'Public' }], progress: { stage: 'messages' } })
   session.emit({ messages: [first] })
-  session.emit({ messages: [first, second, data] })
+  session.emit({ contacts: [{ ...contact }], messages: [first, second, data] })
   session.emit({ phase: 'error' })
 
   session.emit({ phase: 'handshake', device: null, contacts: [], channels: [], messages: [], progress: null })
-  session.emit({ phase: 'syncing', device: { publicKey: secondKey }, progress: { stage: 'channels' }, contacts: [] })
+  session.emit({ phase: 'syncing', device: { publicKey: secondKey, name: 'Field' }, progress: { stage: 'channels' }, contacts: [] })
   cache.retry()
   await waitFor(() => cache.getSnapshot().pending === 0 && !cache.getSnapshot().saving)
   assert.equal(cache.getSnapshot().error, null)
   assert.deepEqual(attempts[0], attempts[1], 'retry must keep its captured update and key')
+  assert.equal(attempts.filter(({ key, update }) => key === firstKey && update.contacts).length, 2,
+    'equal contact snapshots should not be written again on receipt')
 
   const storage = await openRadioStorage(factory)
   const firstData = await storage.read(radioKeyFromPublicKey(firstKey))
@@ -89,6 +91,7 @@ test('persists completed syncs and retries original receipts under their capture
   assert.equal(firstData.messages[2].timestamp, null)
   assert.deepEqual(secondData.messages, [])
   assert.deepEqual(secondData.contacts, [])
+  assert.deepEqual(await storage.listRadios(), [{ key: firstKey, name: 'Base' }, { key: secondKey, name: 'Field' }])
   storage.close()
 })
 
