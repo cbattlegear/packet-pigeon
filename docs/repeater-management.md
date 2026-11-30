@@ -38,12 +38,14 @@ an in-progress save could write it again. Deletion does not clear a
 remembered password, revoke repeater access, cancel an already started login,
 or erase browser backups. Browser storage and Web Crypto with tab coordination
 are required.
-An interrupted, timed-out, or unconfirmed request
-blocks further login and status requests to that repeater for the current connection; a late
-reply cannot remove that block. Reconnect and log in again to retry. The
-firmware does not tag these replies, so even after
-reconnecting a delayed reply cannot be conclusively distinguished from a new
-one. The reported role is not a guarantee of current authorization.
+If the radio sent a login and the repeater timed out, or you stopped waiting,
+you can log in again on the same connection. After a retry reply, the app makes
+a read-only access check with a request tag before opening management. This
+requires firmware that supports tagged binary requests. Log in again if you
+want to save a new password after a verified retry, since the access check
+verifies the radio's role without identifying which password was accepted.
+Reconnect after a timed-out status request or after a request the radio could
+not confirm. A delayed reply may still arrive after reconnection.
 **End local repeater access** clears this tab's reported role, management-panel
 status, access and neighbor snapshots, and CLI history without transmitting. It does not revoke
 the repeater's access-list entry, clear remembered or encrypted passwords,

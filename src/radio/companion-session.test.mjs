@@ -490,7 +490,6 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   release()
   session.clearRepeaterAccess(radio, target)
   const beforeRetry = port.commands.filter(([code]) => code === 26).length
-  await assert.rejects(session.resumeRepeater(radio, target, route, signal()), /Reconnect/)
   await assert.rejects(session.manageRepeater(radio, target, route, 'status', '', signal()), /Reconnect/)
   assert.equal(port.commands.filter(([code]) => code === 26).length, beforeRetry)
   await session.disconnect()
@@ -516,56 +515,106 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   await assert.rejects(session.manageRepeater(radio, target, route, 'status', '', signal()), /Log in/)
 })
 
-test('uncertain repeater logins reject retries and cannot regain a role from a late admin reply', async (t) => {
-  for (const outcome of ['cancel-before-confirmation', 'cancel-after-confirmation', 'timeout']) {
-    await t.test(outcome, async (t) => {
+test('cancelling before the radio confirms a login still requires reconnecting', async (t) => {
+  const contact = contactInfo()
+  contact[33] = 2
+  contact[35] = 0
+  let confirm
+  const port = new FixturePort(([code], serial) => {
+    if (code === 22) serial.emit(...deviceInfo())
+    else if (code === 1) serial.emit(...selfInfo())
+    else if (code === 4) {
+      serial.emit(2, 1, 0, 0, 0)
+      serial.emit(...contact)
+      serial.emit(4, 0, 0, 0, 0)
+    } else if (code === 26) {
+      confirm = () => serial.emit(6, 0, ...new Uint8Array(8))
+    } else assert.fail(`Unexpected command ${code}`)
+  })
+  const session = sessionWith(port)
+  await session.connect()
+  t.after(() => session.disconnect())
+  const radio = 'ab'.repeat(32)
+  const repeater = 'bc'.repeat(32)
+  const route = { pathLength: 0, pathHex: Buffer.from(contact.slice(36, 100)).toString('hex') }
+  const controller = new AbortController()
+  const login = session.manageRepeater(radio, repeater, route, 'login', 'fixture', controller.signal)
+  const failed = assert.rejects(login, /Stopped waiting.*Reconnect/)
+  await waitFor(() => confirm)
+  controller.abort(new Error('Stopped waiting'))
+  confirm()
+  await failed
+  port.emit(0x85, 1, ...contact.slice(1, 7), 1, 0, 0, 0, 3, 2)
+  await setImmediate()
+  const commandsBeforeRetry = port.commands.length
+  await assert.rejects(session.manageRepeater(radio, repeater, route, 'login', '', new AbortController().signal), /Reconnect/)
+  await assert.rejects(session.manageRepeater(radio, repeater, route, 'status', '', new AbortController().signal), /Reconnect/)
+  assert.equal(port.commands.length, commandsBeforeRetry)
+})
+
+test('a sent repeater login can be retried and requires a fresh tagged access check', async (t) => {
+  for (const [role, firstOutcome] of [['admin', 'timeout'], ['guest', 'stop']]) {
+    await t.test(role, async (t) => {
       const contact = contactInfo()
       contact[33] = 2
       contact[35] = 0
-      let confirm
-      const port = new FixturePort(([code], serial) => {
-        if (code === 22) serial.emit(...deviceInfo())
-        else if (code === 1) serial.emit(...selfInfo())
-        else if (code === 4) {
+      let logins = 0
+      let checks = 0
+      const admin = role === 'admin'
+      const port = new FixturePort((command, serial) => {
+        if (command[0] === 22) serial.emit(...deviceInfo())
+        else if (command[0] === 1) serial.emit(...selfInfo())
+        else if (command[0] === 4) {
           serial.emit(2, 1, 0, 0, 0)
           serial.emit(...contact)
           serial.emit(4, 0, 0, 0, 0)
-        } else if (code === 26) {
-          confirm = () => serial.emit(6, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-          if (outcome !== 'cancel-before-confirmation') confirm()
-        } else assert.fail(`Unexpected command ${code}`)
+        } else if (command[0] === 26) {
+          serial.emit(6, 0, ...new Uint8Array(8))
+          logins++
+          if (logins > 1) serial.emit(0x85, Number(admin), ...contact.slice(1, 7), 1, 0, 0, 0, Number(admin) * 3, 2)
+        } else if (command[0] === 50) {
+          assert.deepEqual(command.slice(33), admin ? [5, 0, 0] : [1])
+          const tag = [1, 2, 3, ++checks]
+          const proof = admin ? [0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 3] : new Uint8Array(48)
+          serial.emit(6, 0, ...tag, 0, 0, 0, 0)
+          serial.emit(0x8c, 0, 1, 2, 3, 0, ...proof)
+          if (checks > 1) serial.emit(0x8c, 0, ...tag, ...proof)
+        } else assert.fail(`Unexpected command ${command[0]}`)
       })
       const session = sessionWith(port)
       await session.connect()
       t.after(() => session.disconnect())
-      if (outcome === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] })
-      const key = 'ab'.repeat(32)
-      const target = 'bc'.repeat(32)
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const radio = 'ab'.repeat(32)
+      const repeater = 'bc'.repeat(32)
       const route = { pathLength: 0, pathHex: Buffer.from(contact.slice(36, 100)).toString('hex') }
       const controller = new AbortController()
-      const pending = session.manageRepeater(key, target, route, 'login', 'fixture', controller.signal)
-      const rejected = assert.rejects(pending, outcome === 'timeout' ? /before the timeout/ : /Stopped waiting/)
-      for (let i = 0; i < 20 && !confirm; i++) await setImmediate()
-      assert.equal(typeof confirm, 'function')
-      // Allow the confirmation to be processed and the remote-reply timer to start.
+      const signal = () => new AbortController().signal
+      const first = session.manageRepeater(radio, repeater, route, 'login', 'fixture', controller.signal)
+      const firstFailure = assert.rejects(first, firstOutcome === 'timeout' ? /before the timeout/ : /Stopped waiting.*log in again/)
+      for (let i = 0; i < 20 && !logins; i++) await setImmediate()
+      assert.equal(logins, 1)
       await setImmediate()
-      if (outcome === 'timeout') {
-        t.mock.timers.tick(10_000)
-      } else {
-        controller.abort(new Error('Stopped waiting'))
-        if (outcome === 'cancel-before-confirmation') confirm()
-      }
-      await rejected
-      t.mock.timers.reset()
-      const commandsBeforeRetry = port.commands.length
-      await assert.rejects(session.manageRepeater(key, target, route, 'login', '', new AbortController().signal), /Reconnect/)
-      port.emit(0x85, 1, ...contact.slice(1, 7), 1, 0, 0, 0, 1, 2)
+      if (firstOutcome === 'timeout') t.mock.timers.tick(10_000)
+      else controller.abort(new Error('Stopped waiting'))
+      await firstFailure
+
+      const retry = session.manageRepeater(radio, repeater, route, 'login', '', signal())
+      const unverified = assert.rejects(retry, /Could not verify repeater access/)
+      for (let i = 0; i < 20 && !checks; i++) await setImmediate()
+      assert.equal(checks, 1)
       await setImmediate()
-      await assert.rejects(session.manageRepeater(key, target, route, 'login', '', new AbortController().signal), /Reconnect/)
-      await assert.rejects(session.manageRepeater(key, target, route, 'status', '', new AbortController().signal), /Reconnect/)
-      assert.equal(port.commands.length, commandsBeforeRetry)
-      assert.equal(port.commands.filter(([code]) => code === 26).length, 1)
-      assert.equal(port.commands.some(([code]) => code === 27), false)
+      t.mock.timers.tick(10_000)
+      await unverified
+      await assert.rejects(session.manageRepeater(radio, repeater, route, 'status', '', signal()), /Reconnect/)
+      await assert.rejects(session.sendRepeaterCommand(radio, repeater, route, 'ver', false, signal()), /Reconnect/)
+
+      const result = await session.manageRepeater(radio, repeater, route, 'login', 'fixture', signal(), true)
+      assert.equal(result.role, role)
+      assert.match(result.rememberError, /Log in again to save/)
+      assert.equal(await session.hasRememberedRepeaterPassword(radio, repeater), false)
+      assert.equal(logins, 3)
+      assert.equal(checks, 2)
       assert.equal(session.getSnapshot().phase, 'ready')
     })
   }
