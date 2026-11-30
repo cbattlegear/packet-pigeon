@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { decodeTelemetry } from '../radio/cayenne-lpp.ts'
 import type { CompanionSession, CompanionSnapshot } from '../radio/companion-session.ts'
 import { telemetryProtocolVersion } from '../radio/telemetry.ts'
-import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { RadioKey, StoredTelemetry } from '../storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
+import type { CachedRadio, RadioKey, StoredTelemetry } from '../storage/index.ts'
 import './telemetry.css'
 
 export type TelemetrySession = Pick<CompanionSession, 'readTelemetry'>
@@ -54,7 +54,7 @@ function OwnTelemetryReader({ snapshot, session, radioBusy }: {
   const live = snapshot.phase === 'ready' || snapshot.phase === 'syncing'
   const deviceKey = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const [choice, setChoice] = useState<RadioKey | '' | null>(null)
-  const [keys, setKeys] = useState<RadioKey[]>([])
+  const [keys, setKeys] = useState<CachedRadio[]>([])
   const [error, setError] = useState('')
   const radioKey = live || choice === null ? deviceKey : choice || null
 
@@ -64,7 +64,7 @@ function OwnTelemetryReader({ snapshot, session, radioBusy }: {
       try {
         const storage = await openRadioStorage()
         try {
-          const keys = await storage.listRadioKeys()
+          const keys = await storage.listRadios()
           if (active) {
             setKeys(keys)
             setError('')
@@ -83,10 +83,10 @@ function OwnTelemetryReader({ snapshot, session, radioBusy }: {
   return <>
     {!live && <label>Telemetry cache radio
       <select value={radioKey ?? ''} onChange={(event) => {
-        setChoice(keys.find((key) => key === event.currentTarget.value) ?? '')
+        setChoice(keys.find(({ key }) => key === event.currentTarget.value)?.key ?? '')
       }}>
         <option value="">Select a saved radio</option>
-        {keys.map((key) => <option key={key} value={key}>{key}</option>)}
+        {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
       </select>
     </label>}
     {error && <p role="alert">{error}</p>}

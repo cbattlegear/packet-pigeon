@@ -306,6 +306,8 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
     }
   })
   await page.reload()
+  await page.getByRole('combobox', { name: 'Cached radio' })
+    .getByRole('option', { name: 'Routes Fixture · abababab' }).waitFor({ state: 'attached' })
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
   await page.getByRole('button', { name: /^Target relay/ }).click()

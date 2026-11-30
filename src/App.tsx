@@ -191,6 +191,18 @@ function App() {
   useEffect(() => messageSync.startAutomaticSync(cache.subscribe), [])
   useEffect(() => { void session.restore() }, [])
 
+  useEffect(() => {
+    const flushWhenHidden = () => {
+      if (document.visibilityState === 'hidden') directMessages.flushDrafts()
+    }
+    document.addEventListener('visibilitychange', flushWhenHidden)
+    window.addEventListener('pagehide', directMessages.flushDrafts)
+    return () => {
+      document.removeEventListener('visibilitychange', flushWhenHidden)
+      window.removeEventListener('pagehide', directMessages.flushDrafts)
+    }
+  }, [])
+
   useEffect(() => messageSync.subscribeToSavedReceipts((key) => {
     if (directMessages.getSnapshot().key === key) void directMessages.load(key)
   }), [])

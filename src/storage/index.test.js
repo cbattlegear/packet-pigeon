@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { IDBDatabase, IDBFactory, IDBObjectStore } from 'fake-indexeddb'
-import { openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from './index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from './index.ts'
 
 const firstRadio = radioKeyFromPublicKey('ab'.repeat(32))
 const secondRadio = radioKeyFromPublicKey('cd'.repeat(32))
@@ -12,6 +12,43 @@ const message = {
   timestamp: 100,
   text: 'Hello',
 }
+
+test('migrates saved contacts and keeps message and draft writes out of the contact store', async (t) => {
+  const factory = new IDBFactory()
+  const contacts = [{ publicKey: secondRadio, name: 'Saved contact' }]
+  const legacy = await new Promise((resolve, reject) => {
+    const request = factory.open('packet-pigeon', 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('radios').put({
+      contacts, contactsCapturedAt: 55, channels: [], messages: [], drafts: [], preferences: null,
+    }, firstRadio)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+  legacy.close()
+  const storage = await openRadioStorage(factory)
+  t.after(() => storage.close())
+  assert.deepEqual((await storage.read(firstRadio)).contacts, contacts)
+  assert.equal((await storage.read(firstRadio)).contactsCapturedAt, 55)
+  await storage.update(firstRadio, { deviceName: 'Base station' })
+  await storage.update(secondRadio, { deviceName: 'Field radio' })
+  assert.deepEqual((await storage.listRadios()).map(cachedRadioLabel), ['Base station · abababab', 'Field radio · cdcdcdcd'])
+
+  const writes = []
+  const put = IDBObjectStore.prototype.put
+  const spy = t.mock.method(IDBObjectStore.prototype, 'put', function (value, ...args) {
+    writes.push({ store: this.name, hasContacts: 'contacts' in value })
+    return put.call(this, value, ...args)
+  })
+  await storage.update(firstRadio, { messages: [message] })
+  await storage.update(firstRadio, { draft: { conversationId: 'channel:0', text: 'Typing' } })
+  await storage.changeDirect(firstRadio, { kind: 'begin', id: 'outgoing', recipient: secondRadio, text: 'Reply',
+    options: { directAttempts: 1, floodAttempts: 0 }, now: 1500 })
+  assert.deepEqual(writes, Array(3).fill({ store: 'radios', hasContacts: false }))
+  spy.mock.restore()
+  assert.deepEqual((await storage.read(firstRadio)).contacts, contacts)
+  await storage.purge(firstRadio)
+  assert.deepEqual(await storage.listRadios(), [{ key: secondRadio, name: 'Field radio' }])
+})
 
 test('keeps each radio’s newest telemetry per subject across later cache writes', async (t) => {
   const storage = await openRadioStorage(new IDBFactory())
@@ -278,7 +315,7 @@ test('invalid saved retention aborts cleanup without deleting another radio’s 
   await storage.update(secondRadio, initial)
   await storage.update(firstRadio, { channelRetention: { index: 0, channelName: 'Public', days: 1 } })
   const raw = await new Promise((resolve, reject) => {
-    const request = factory.open('packet-pigeon', 1)
+    const request = factory.open('packet-pigeon')
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   })

@@ -17,6 +17,7 @@ type PendingChange = { key: RadioKey } & (
   | { type: 'channel'; change: ChannelMessageChange }
 )
 type PendingDraft = { key: RadioKey; conversationId: string; text: string; version: number }
+type BufferedDraft = Omit<PendingDraft, 'version'> & { timer: ReturnType<typeof setTimeout> }
 type ActiveSend = {
   key: RadioKey
   id: string
@@ -54,6 +55,8 @@ export class DirectMessages {
   private readonly timeoutFor: (suggested: number) => number
   private readonly pendingChanges: PendingChange[] = []
   private readonly pendingDrafts = new Map<string, PendingDraft>()
+  private readonly draftSaves = new Map<string, { version: number; result: Promise<void> }>()
+  private readonly bufferedDrafts = new Map<string, BufferedDraft>()
   private readonly draftEditsThisVisit = new Map<string, string>()
   private tail: Promise<void> = Promise.resolve()
   private draftVersion = 0
@@ -221,26 +224,63 @@ export class DirectMessages {
     if (previous !== text) this.update({})
   }
 
+  readonly editDraft = (key: RadioKey, conversationId: string, text: string, persist = true) => {
+    const name = `${key}:${conversationId}`
+    if (!persist) {
+      this.cancelBufferedDraft(name)
+      this.setVisitDraft(key, conversationId, text)
+      return
+    }
+    if (this.draft(key, conversationId) === text && this.bufferedDrafts.has(name)) return
+    if (this.status.key === key && !this.pendingDrafts.has(name) && !this.draftEditsThisVisit.has(name)
+      && this.draft(key, conversationId) === text) return
+    this.cancelBufferedDraft(name)
+    const timer = setTimeout(() => this.flushDraft(key, conversationId), 350)
+    this.bufferedDrafts.set(name, { key, conversationId, text, timer })
+    this.setVisitDraft(key, conversationId, text)
+  }
+
+  private cancelBufferedDraft(name: string) {
+    const draft = this.bufferedDrafts.get(name)
+    if (draft) clearTimeout(draft.timer)
+    this.bufferedDrafts.delete(name)
+    return draft
+  }
+
+  readonly flushDraft = (key: RadioKey, conversationId: string) => {
+    const draft = this.cancelBufferedDraft(`${key}:${conversationId}`)
+    if (draft) void this.saveDraft(key, conversationId, draft.text).catch(() => {})
+  }
+
+  readonly flushDrafts = () => {
+    for (const { key, conversationId } of this.bufferedDrafts.values()) this.flushDraft(key, conversationId)
+  }
+
   readonly saveDraft = (key: RadioKey, conversationId: string, text: string, persist = true) => {
     const name = `${key}:${conversationId}`
+    this.cancelBufferedDraft(name)
     if (!persist) {
       this.setVisitDraft(key, conversationId, text)
       return Promise.resolve()
     }
     this.draftEditsThisVisit.delete(name)
+    const pending = this.pendingDrafts.get(name)
+    const save = this.draftSaves.get(name)
+    if (pending?.text === text && save?.version === pending.version) return save.result
     const draft: PendingDraft = { key, conversationId, text, version: ++this.draftVersion }
     this.pendingDrafts.set(name, draft)
     this.update({ pending: this.pendingCount() })
-    return this.serial(async () => {
+    const result = this.serial(async () => {
       let storage: Awaited<ReturnType<typeof openRadioStorage>> | undefined
       try {
+        if (this.pendingDrafts.get(name)?.version !== draft.version) return
         storage = await this.openStorage()
         await storage.update(key, { draft: { conversationId, text: text || null } })
-        const data = await storage.read(key)
+        const data = this.status.key === key ? await storage.read(key) : undefined
         if (this.pendingDrafts.get(name)?.version === draft.version) this.pendingDrafts.delete(name)
         const pending = this.pendingCount()
         this.update({
-          ...(this.status.key === key ? { data } : {}),
+          ...(this.status.key === key && data !== undefined ? { data } : {}),
           pending,
           ...(pending === 0 && this.status.error?.startsWith('Could not save the draft:') ? { error: null } : {}),
         })
@@ -252,8 +292,11 @@ export class DirectMessages {
         throw error
       } finally {
         storage?.close()
+        if (this.draftSaves.get(name)?.version === draft.version) this.draftSaves.delete(name)
       }
     })
+    this.draftSaves.set(name, { version: draft.version, result })
+    return result
   }
 
   readonly markRead = async (key: RadioKey, ids: readonly string[]) => {

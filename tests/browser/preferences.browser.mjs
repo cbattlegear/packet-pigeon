@@ -603,7 +603,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
 
   await page.evaluate(async (radio) => {
     const database = await new Promise((resolve, reject) => {
-      const request = indexedDB.open('packet-pigeon', 1)
+      const request = indexedDB.open('packet-pigeon')
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error)
     })

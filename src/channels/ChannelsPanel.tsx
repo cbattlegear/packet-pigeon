@@ -3,8 +3,8 @@ import type { FormEvent, ReactNode } from 'react'
 import type { CompanionSession, CompanionSnapshot } from '../radio/index.ts'
 import type { SessionCache } from '../integration/session-cache.ts'
 import { makeChannelSecret, secretHex } from '../radio/channel-commands.ts'
-import { openRadioStorage, radioKeyFromPublicKey, validChannelRetentionSettings, validChannelScopeSettings } from '../storage/index.ts'
-import type { ChannelScopeSetting, RadioData, RadioKey, StoredChannel, StoredRegionKey } from '../storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelRetentionSettings, validChannelScopeSettings } from '../storage/index.ts'
+import type { CachedRadio, ChannelScopeSetting, RadioData, RadioKey, StoredChannel, StoredRegionKey } from '../storage/index.ts'
 import { validateChannelScope } from '../radio/channel-scope.ts'
 import type { ChannelScope } from '../radio/channel-scope.ts'
 import { observedChannelSenders } from './senders.ts'
@@ -41,7 +41,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
   const live = snapshot.phase === 'ready' ? snapshot.device : null
   const liveKey = live ? radioKeyFromPublicKey(live.publicKey) : null
   const [choice, setChoice] = useState('')
-  const [keys, setKeys] = useState<RadioKey[]>([])
+  const [keys, setKeys] = useState<CachedRadio[]>([])
   const [cached, setCached] = useState<{ key: string; data: RadioData | null } | null>(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
@@ -123,7 +123,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
       try {
         const storage = await openRadioStorage()
         try {
-          const [all, data] = await Promise.all([storage.listRadioKeys(), key ? storage.read(radioKeyFromPublicKey(key)) : null])
+          const [all, data] = await Promise.all([storage.listRadios(), key ? storage.read(radioKeyFromPublicKey(key)) : null])
           if (active) {
             setKeys(all)
             setCached(key ? { key, data } : null)
@@ -337,7 +337,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
       : <label>Cached radio <select value={choice} onChange={(event) => {
         setChoice(event.currentTarget.value); setSecret(''); setStatus('')
       }}><option value="">Select a saved radio</option>
-        {keys.map((entry) => <option value={entry} key={entry}>{entry}</option>)}
+        {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
       </select></label>}
     <div className="channel-toolbar-actions">
       {key && <button type="button" onClick={() => openEditor('blocked')}>Blocked names{blocked.size ? ` (${blocked.size})` : ''}</button>}

@@ -281,7 +281,7 @@ to be ignored. These workflows were exercised with simulated radios.
 
 ## Contacts
 
-Open **Contacts** after radio sync, or select the full key of a saved radio to
+Open **Contacts** after radio sync, or select a named radio from the cache to
 browse its contacts offline. Search by name or public key in the directory.
 Use **Filters** to narrow by role or favorite or to change the sort order.
 Local names and favorites stay with the selected radio's browser cache.

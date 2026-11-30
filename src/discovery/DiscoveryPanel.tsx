@@ -4,6 +4,7 @@ import { roles } from '../map/nodes.ts'
 import type { CompanionSession } from '../radio/index.ts'
 import { advertCachePrefixLength } from '../radio/discovery-commands.ts'
 import type { AutoAddPolicy } from '../radio/discovery-commands.ts'
+import { cachedRadioLabel } from '../storage/index.ts'
 import type { RadioKey, StoredContact } from '../storage/index.ts'
 import { discoveryPathNodes, discoveryPosition, exportDiscoveries, filterDiscoveries, importDiscoveries } from './model.ts'
 import type { DiscoveryEntry } from './model.ts'
@@ -64,7 +65,7 @@ export function DiscoveryPanel(props: DiscoveryProps) {
         {!connected && <label>Cached radio
           <select aria-label="Discovery cache radio" value={view.key ?? ''} onChange={(event) => view.choose(event.currentTarget.value)}>
             <option value="">Select a saved radio</option>
-            {view.keys.map((key) => <option key={key} value={key}>{key}</option>)}
+            {view.keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
           </select>
         </label>}
       </div>

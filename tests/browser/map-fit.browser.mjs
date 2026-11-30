@@ -3,7 +3,7 @@ import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
-test('Fit points shows antimeridian and worldwide node sets on the offline map', async (t) => {
+test('Fit points shows antimeridian and worldwide node sets on OpenStreetMap', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -11,8 +11,16 @@ test('Fit points shows antimeridian and worldwide node sets on the offline map',
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 320, height: 800 } })
   page.setDefaultTimeout(8000)
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64'),
+  }))
+  const tile = page.waitForRequest('https://tile.openstreetmap.org/**')
   await page.goto(`${server.resolvedUrls.local[0]}#map`)
   const map = page.getByRole('region', { name: 'Node and terrain map' })
+  await tile
+  await map.getByRole('link', { name: 'OpenStreetMap contributors' }).waitFor()
+  assert.equal(await page.getByRole('combobox', { name: 'Base map' }).count(), 0)
   const fit = page.getByRole('button', { name: 'Fit points' })
   const dateLine = [
     ['Date line east', 10, 170], ['Date line west', 10, -170],

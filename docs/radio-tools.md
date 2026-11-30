@@ -148,11 +148,10 @@ may time out or omit regions that did not fit in a packet.
 
 ## Map and terrain planning
 
-Use **Map** to pan, zoom, and search nodes by name or public key. The base map
-starts with public-domain [Natural Earth land data](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/).
+Use **Map** to pan, zoom, and search nodes by name or public key.
+The map requests tiles for the viewed area from [OpenStreetMap](https://www.openstreetmap.org/).
 Scroll the wheel or use a trackpad over the map to zoom around the pointer;
 wheel scrolling over adjacent controls continues to scroll that control or page.
-Selecting OpenStreetMap requests tiles for the viewed area.
 **Show my location** requests browser permission and keeps that position in
 the current visit. The Local contacts view includes the current radio session's
 synced contacts. Imported local contacts and discovered nodes stay on this

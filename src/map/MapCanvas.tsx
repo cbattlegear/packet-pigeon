@@ -1,9 +1,8 @@
 import { useEffect, useRef } from 'react'
 import {
-  circleMarker, control, divIcon, geoJSON, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer,
+  circleMarker, control, divIcon, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer,
 } from 'leaflet'
 import type { LatLngExpression, LeafletMouseEvent, Map as LeafletMap } from 'leaflet'
-import type { GeoJsonObject } from 'geojson'
 import { mapPosition, mercatorLatitude } from './nodes.ts'
 import type { Coordinates, MapNode } from './nodes.ts'
 import { coverageSamples } from './terrain.ts'
@@ -13,7 +12,6 @@ import type { MapPath } from '../paths/model.ts'
 import {
   consumeWheelZoom, mapMaxZoom, mapMinZoom, normalizedWheelDelta, pointerAnchoredCenter, shouldHandleMapWheel,
 } from './wheel-zoom.ts'
-import land from './world-land.json'
 import 'leaflet/dist/leaflet.css'
 
 type MapCanvasProps = {
@@ -21,7 +19,6 @@ type MapCanvasProps = {
   selectedKey: string | null
   self: Coordinates | null
   focus: Coordinates | readonly Coordinates[] | null
-  useTiles: boolean
   picking: boolean
   profile: ProfileResult | null
   layers: readonly CoverageLayer[]
@@ -34,7 +31,7 @@ type MapCanvasProps = {
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
 
 export function MapCanvas({
-  nodes, selectedKey, self, focus, useTiles, picking, profile, layers, displayPath, onSelect, onPick, onTileError,
+  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, onSelect, onPick, onTileError,
 }: MapCanvasProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
@@ -47,13 +44,6 @@ export function MapCanvas({
       maxBounds: limits, maxBoundsViscosity: 1, scrollWheelZoom: false, trackResize: false,
     })
     mapRef.current = map
-    map.createPane('offline-land').style.zIndex = '180'
-    geoJSON(land as GeoJsonObject, {
-      pane: 'offline-land',
-      interactive: false,
-      attribution: '<a href="https://www.naturalearthdata.com/">Natural Earth</a>',
-      style: { className: 'map-land', fillOpacity: 1, weight: 1 },
-    }).addTo(map)
     control.scale({ imperial: false }).addTo(map)
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.width && entry.contentRect.height) map.invalidateSize({ pan: false })
@@ -98,13 +88,13 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !useTiles) return
+    if (!map) return
     const tiles = tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
       noWrap: true, maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin',
     }).on('tileerror', onTileError).addTo(map)
     return () => { tiles.remove() }
-  }, [useTiles, onTileError])
+  }, [onTileError])
 
   useEffect(() => {
     const map = mapRef.current

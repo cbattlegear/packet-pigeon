@@ -6,8 +6,8 @@ import type { Coordinates, NodeRole } from '../map/nodes.ts'
 import { distanceBetween } from '../map/terrain.ts'
 import type { CompanionSnapshot } from '../radio/index.ts'
 import { framedTransport } from '../radio/transport.ts'
-import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { ContactPreferenceEdit, RadioData, RadioKey, StoredContact } from '../storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
+import type { CachedRadio, ContactPreferenceEdit, RadioData, RadioKey, StoredContact } from '../storage/index.ts'
 import { contactEntries, contactPosition, contactRole, contactRoute, roleLabel, visibleContacts } from './model.ts'
 import type { ContactEntry, ContactSort } from './model.ts'
 import { contactShareLink } from '../sharing/meshcoreLinks.ts'
@@ -45,7 +45,7 @@ type ContactsProps = {
   discoveredRadio?: RadioKey | null
 }
 
-type CacheView = { keys: RadioKey[]; key: RadioKey | null; data: RadioData | null; error: string | null }
+type CacheView = { keys: CachedRadio[]; key: RadioKey | null; data: RadioData | null; error: string | null }
 const emptyCache: CacheView = { keys: [], key: null, data: null, error: null }
 const noContacts: StoredContact[] = []
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -127,7 +127,7 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
         const storage = await openRadioStorage()
         try {
           const [keys, data] = await Promise.all([
-            storage.listRadioKeys(), radioKey ? storage.read(radioKey) : null,
+            storage.listRadios(), radioKey ? storage.read(radioKey) : null,
           ])
           if (active) setCache({ keys, key: radioKey, data, error: null })
         } finally {
@@ -155,11 +155,11 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
         ? `${contacts.length} of ${live.capabilities.maxContacts} contact slots` : `${contacts.length} contacts`}</p>
         : cache.keys.length > 0 && <label className="contact-radio">Cached radio
           <select value={offlineKey ?? ''} onChange={(event) => {
-            const key = cache.keys.find((entry) => entry === event.currentTarget.value)
+            const key = cache.keys.find(({ key }) => key === event.currentTarget.value)?.key
             setOfflineChoice(key ?? '')
           }}>
             <option value="">Select a saved radio</option>
-            {cache.keys.map((key) => <option key={key} value={key}>{key}</option>)}
+            {cache.keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
           </select>
         </label>
   return (

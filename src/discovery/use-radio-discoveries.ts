@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { RadioData, RadioKey, RadioUpdate } from '../storage/index.ts'
+import type { CachedRadio, RadioData, RadioKey, RadioUpdate } from '../storage/index.ts'
 
-type View = { key: RadioKey | null; keys: RadioKey[]; data: RadioData | null; error: string }
+type View = { key: RadioKey | null; keys: CachedRadio[]; data: RadioData | null; error: string }
 const initial: View = { key: null, keys: [], data: null, error: '' }
 
 export function useRadioDiscoveries(sessionKey: string | undefined, connected: boolean, enabled: boolean, cacheSaving: boolean) {
@@ -20,7 +20,7 @@ export function useRadioDiscoveries(sessionKey: string | undefined, connected: b
       try {
         const store = await openRadioStorage()
         try {
-          const [keys, data] = await Promise.all([store.listRadioKeys(), key ? store.read(key) : null])
+          const [keys, data] = await Promise.all([store.listRadios(), key ? store.read(key) : null])
           if (current) setView({ key, keys, data, error: '' })
         } finally {
           store.close()
@@ -51,7 +51,7 @@ export function useRadioDiscoveries(sessionKey: string | undefined, connected: b
 
   return {
     key, keys: view.keys, data: view.key === key ? view.data : null, error: view.error,
-    choose: (value: string) => setChoice(view.keys.find((key) => key === value) ?? ''),
+    choose: (value: string) => setChoice(view.keys.find(({ key }) => key === value)?.key ?? ''),
     update, refresh, selectRadio,
   }
 }
