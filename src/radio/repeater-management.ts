@@ -58,13 +58,40 @@ export function parseRepeaterNeighborPage(payload: Uint8Array, offset: number): 
 export class UncertainRepeaterRequestError extends Error {}
 export class RetryableRepeaterLoginError extends UncertainRepeaterRequestError {}
 
+function parseRepeaterStatus(status: Uint8Array): RepeaterStatus {
+  if (status.length < statusBytes) throw new CompanionError('protocol', 'The repeater returned a truncated status reply.')
+  const data = new DataView(status.buffer, status.byteOffset, status.byteLength)
+  return {
+    batteryMv: data.getUint16(0, true), queue: data.getUint16(2, true),
+    noiseFloor: data.getInt16(4, true), rssi: data.getInt16(6, true),
+    received: data.getUint32(8, true), sent: data.getUint32(12, true),
+    txAir: data.getUint32(16, true), uptime: data.getUint32(20, true),
+    floodSent: data.getUint32(24, true), directSent: data.getUint32(28, true),
+    floodReceived: data.getUint32(32, true), directReceived: data.getUint32(36, true),
+    errorEvents: data.getUint16(40, true),
+    snr: data.getInt16(42, true) / 4,
+    directDuplicates: data.getUint16(44, true), floodDuplicates: data.getUint16(46, true),
+    rxAir: data.byteLength >= 52 ? data.getUint32(48, true) : null,
+    receiveErrors: data.byteLength >= 56 ? data.getUint32(52, true) : null,
+  }
+}
+
+export async function readTaggedRepeaterStatus(link: SerialLink, key: string, subscribe: Subscribe, signal: AbortSignal) {
+  const { requestRemoteNodeData } = await import('./remote-nodes.ts')
+  return parseRepeaterStatus(await requestRemoteNodeData(link, key, Uint8Array.of(1),
+    subscribe, signal, { minimumMs: 10_000, marginMs: 5_000 }))
+}
+
 export async function verifyRepeaterLogin(link: SerialLink, key: string, role: RepeaterLogin['role'],
   subscribe: Subscribe, signal: AbortSignal) {
+  if (role !== 'admin') {
+    await readTaggedRepeaterStatus(link, key, subscribe, signal)
+    return
+  }
   const { parseRemoteNodeClients, requestRemoteNodeData } = await import('./remote-nodes.ts')
-  const administrator = role === 'admin'
-  const reply = await requestRemoteNodeData(link, key, administrator ? Uint8Array.of(5, 0, 0) : Uint8Array.of(1),
+  const reply = await requestRemoteNodeData(link, key, Uint8Array.of(5, 0, 0),
     subscribe, signal, { minimumMs: 10_000, marginMs: 5_000 })
-  if (administrator ? !parseRemoteNodeClients(reply).length : reply.length < statusBytes) {
+  if (!parseRemoteNodeClients(reply).length) {
     throw new Error('The repeater returned an incomplete access verification reply.')
   }
 }
@@ -130,21 +157,7 @@ export async function repeaterRequest(
       return { role: push.payload[0] === 1 ? 'admin' : push.payload.length === 7 ? 'guest-or-legacy' : 'guest',
         route: receipt[1] === 1 ? 'flood' : 'direct' }
     }
-    if (push.payload.length < 7 + statusBytes) throw new CompanionError('protocol', 'The repeater returned a truncated status reply.')
-    const data = new DataView(push.payload.buffer, push.payload.byteOffset + 7, push.payload.byteLength - 7)
-    return {
-      batteryMv: data.getUint16(0, true), queue: data.getUint16(2, true),
-      noiseFloor: data.getInt16(4, true), rssi: data.getInt16(6, true),
-      received: data.getUint32(8, true), sent: data.getUint32(12, true),
-      txAir: data.getUint32(16, true), uptime: data.getUint32(20, true),
-      floodSent: data.getUint32(24, true), directSent: data.getUint32(28, true),
-      floodReceived: data.getUint32(32, true), directReceived: data.getUint32(36, true),
-      errorEvents: data.getUint16(40, true),
-      snr: data.getInt16(42, true) / 4,
-      directDuplicates: data.getUint16(44, true), floodDuplicates: data.getUint16(46, true),
-      rxAir: data.byteLength >= 52 ? data.getUint32(48, true) : null,
-      receiveErrors: data.byteLength >= 56 ? data.getUint32(52, true) : null,
-    }
+    return parseRepeaterStatus(push.payload.subarray(7))
   } catch (cause) {
     if (cause instanceof RetryableRepeaterLoginError) throw cause
     if (dispatched && !rejected) {

@@ -350,6 +350,8 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
   await password.fill('fixture')
   await logIn.click()
   await panel.getByText(/Login reported guest access/).waitFor()
+  await panel.getByRole('button', { name: 'Request status', exact: true }).click()
+  await panel.getByText('0 mV', { exact: true }).waitFor()
   assert.deepEqual(await page.evaluate((before) => window.radioChanges.slice(before).map(([code]) => code), beforeDelete),
-    [26, 26, 50])
+    [26, 26, 50, 50])
 })

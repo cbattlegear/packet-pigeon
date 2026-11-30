@@ -41,11 +41,12 @@ are required.
 If the radio sent a login and the repeater timed out, or you stopped waiting,
 you can log in again on the same connection. After a retry reply, the app makes
 a read-only access check with a request tag before opening management. This
-requires firmware that supports tagged binary requests. Log in again if you
-want to save a new password after a verified retry, since the access check
-verifies the radio's role without identifying which password was accepted.
-Reconnect after a timed-out status request or after a request the radio could
-not confirm. A delayed reply may still arrive after reconnection.
+requires firmware that supports tagged binary requests. Further logins and
+status checks on that connection still use tagged verification. Reconnect and
+log in to save a new password. Verification establishes the radio's access
+without identifying which password was accepted.
+Reconnect after an unconfirmed legacy status request or a request the radio
+could not confirm. A delayed reply may still arrive after reconnection.
 **End local repeater access** clears this tab's reported role, management-panel
 status, access and neighbor snapshots, and CLI history without transmitting. It does not revoke
 the repeater's access-list entry, clear remembered or encrypted passwords,

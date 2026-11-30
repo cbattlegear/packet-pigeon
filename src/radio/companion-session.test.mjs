@@ -407,7 +407,7 @@ test('repeater login and explicit status use verified routes and distinguish rep
   await waitFor(() => port.commands.filter(([code]) => code === 26).length === 3)
   controller.abort(new Error('Stopped waiting'))
   await assert.rejects(pending, /Stopped waiting/)
-  await assert.rejects(session.manageRepeater(key, target, route, 'status', '', signal()), /Reconnect/)
+  await assert.rejects(session.manageRepeater(key, target, route, 'status', '', signal()), /Log in/)
   await session.disconnect()
 })
 
@@ -490,7 +490,7 @@ test('remembered repeater passwords are opt-in, scoped, forgettable and used onl
   release()
   session.clearRepeaterAccess(radio, target)
   const beforeRetry = port.commands.filter(([code]) => code === 26).length
-  await assert.rejects(session.manageRepeater(radio, target, route, 'status', '', signal()), /Reconnect/)
+  await assert.rejects(session.manageRepeater(radio, target, route, 'status', '', signal()), /Log in/)
   assert.equal(port.commands.filter(([code]) => code === 26).length, beforeRetry)
   await session.disconnect()
   await session.connect()
@@ -560,6 +560,8 @@ test('a sent repeater login can be retried and requires a fresh tagged access ch
       contact[35] = 0
       let logins = 0
       let checks = 0
+      let checkingStatus = false
+      let delayedRetryReply
       const admin = role === 'admin'
       const port = new FixturePort((command, serial) => {
         if (command[0] === 22) serial.emit(...deviceInfo())
@@ -571,14 +573,27 @@ test('a sent repeater login can be retried and requires a fresh tagged access ch
         } else if (command[0] === 26) {
           serial.emit(6, 0, ...new Uint8Array(8))
           logins++
-          if (logins > 1) serial.emit(0x85, Number(admin), ...contact.slice(1, 7), 1, 0, 0, 0, Number(admin) * 3, 2)
+          if (logins === 3) {
+            delayedRetryReply = () => serial.emit(0x85, Number(admin), ...contact.slice(1, 7), 2, 0, 0, 0, Number(admin) * 3, 2)
+          }
+          if (logins === 4) delayedRetryReply()
+          else if (logins > 1) serial.emit(0x85, Number(admin), ...contact.slice(1, 7), 1, 0, 0, 0, Number(admin) * 3, 2)
         } else if (command[0] === 50) {
+          if (checkingStatus) {
+            assert.deepEqual(command.slice(33), [1])
+            const tag = [7, 8, 9, 0]
+            const status = new Uint8Array(48)
+            new DataView(status.buffer).setUint16(0, 3900, true)
+            serial.emit(6, 0, ...tag, 0, 0, 0, 0)
+            serial.emit(0x8c, 0, ...tag, ...status)
+            return
+          }
           assert.deepEqual(command.slice(33), admin ? [5, 0, 0] : [1])
           const tag = [1, 2, 3, ++checks]
           const proof = admin ? [0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 3] : new Uint8Array(48)
           serial.emit(6, 0, ...tag, 0, 0, 0, 0)
           serial.emit(0x8c, 0, 1, 2, 3, 0, ...proof)
-          if (checks > 1) serial.emit(0x8c, 0, ...tag, ...proof)
+          if (checks === 2) serial.emit(0x8c, 0, ...tag, ...proof)
         } else assert.fail(`Unexpected command ${command[0]}`)
       })
       const session = sessionWith(port)
@@ -606,16 +621,32 @@ test('a sent repeater login can be retried and requires a fresh tagged access ch
       await setImmediate()
       t.mock.timers.tick(10_000)
       await unverified
-      await assert.rejects(session.manageRepeater(radio, repeater, route, 'status', '', signal()), /Reconnect/)
-      await assert.rejects(session.sendRepeaterCommand(radio, repeater, route, 'ver', false, signal()), /Reconnect/)
+      await assert.rejects(session.manageRepeater(radio, repeater, route, 'status', '', signal()), /Log in/)
+      await assert.rejects(session.sendRepeaterCommand(radio, repeater, route, 'ver', false, signal()), /Log in/)
 
       const result = await session.manageRepeater(radio, repeater, route, 'login', 'fixture', signal(), true)
       assert.equal(result.role, role)
-      assert.match(result.rememberError, /Log in again to save/)
+      assert.match(result.rememberError, /Reconnect and log in to save/)
       assert.equal(await session.hasRememberedRepeaterPassword(radio, repeater), false)
       assert.equal(logins, 3)
       assert.equal(checks, 2)
       assert.equal(session.getSnapshot().phase, 'ready')
+
+      checkingStatus = true
+      const status = await session.manageRepeater(radio, repeater, route, 'status', '', signal())
+      assert.equal(status.batteryMv, 3900)
+      checkingStatus = false
+
+      const later = session.manageRepeater(radio, repeater, route, 'login', 'different', signal(), true)
+      const laterFailure = assert.rejects(later, /Could not verify repeater access/)
+      for (let i = 0; i < 40 && checks !== 3; i++) await setImmediate()
+      assert.equal(checks, 3)
+      await setImmediate()
+      t.mock.timers.tick(10_000)
+      await laterFailure
+      assert.equal(logins, 4)
+      assert.equal(await session.hasRememberedRepeaterPassword(radio, repeater), false)
+      await assert.rejects(session.sendRepeaterCommand(radio, repeater, route, 'ver', false, signal()), /Log in/)
     })
   }
 })
@@ -1434,7 +1465,7 @@ test('repeater CLI respects uncertain login state and an active message lease', 
   await waitFor(() => port.commands.filter(([code]) => code === 26).length === 2)
   controller.abort(new Error('Stopped waiting'))
   await assert.rejects(pending, /Stopped waiting/)
-  await assert.rejects(session.sendRepeaterCommand(key, target, route, 'ver', false, signal()), /Reconnect/)
+  await assert.rejects(session.sendRepeaterCommand(key, target, route, 'ver', false, signal()), /Log in/)
   assert.equal(port.commands.some(([code]) => code === 2), false)
 })
 
