@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { DirectMessages, DirectStatus } from '../integration/direct-messages.ts'
@@ -13,7 +13,7 @@ import { channelTextBytes, channelTextLimit } from '../radio/channel-message.ts'
 import { routeLabel } from '../radio/rx-packet.ts'
 import { channelSender } from '../channels/senders.ts'
 import { openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
-import type { DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredMessage, StoredOutgoing } from '../storage/index.ts'
+import type { DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
 import type { Coordinates } from '../map/nodes.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
 import { ShareModal } from '../sharing/ShareDialogs.tsx'
@@ -23,7 +23,7 @@ import type { Conversation } from './model.ts'
 import { ChatSearch } from './ChatSearch.tsx'
 import type { NamedRegion } from '../radio/channel-scope.ts'
 import { framedTransport } from '../radio/transport.ts'
-import { channelMentionNames, channelMessageBody, channelReply, channelTextParts, insertChannelMention, isSelfMention, mentionableName } from './mentions.ts'
+import { channelMentionNames, channelMentionQuery, channelMessageBody, channelReply, channelTextParts, insertChannelMention, isSelfMention, mentionableName } from './mentions.ts'
 import type { ChannelTextPart } from './mentions.ts'
 import { PathDetails } from '../paths/PathDetails.tsx'
 import type { MapPath, PathNode } from '../paths/model.ts'
@@ -43,6 +43,7 @@ const RemoteNodeLogin = lazy(async () => ({ default: (await import('../contacts/
 type SearchTarget = { id: string }
 
 type MessageContext = { id: string; trigger: HTMLElement; point?: { x: number; y: number }; channel: boolean }
+type MentionCaret = { value: string; start: number; end: number; highlighted?: string; dismissed?: boolean }
 
 type Props = {
   snapshot: CompanionSnapshot
@@ -507,12 +508,14 @@ function ConversationPane({ radioKey, data, selected, direct, status, senderName
   }
   return <ConversationView key={`${radioKey}:${selected.id}`} conversation={selected}
     radioKey={radioKey} options={data.directSendOptions ?? defaultOptions} direct={direct} status={status}
+    discoveries={data.discoveries}
     senderName={senderName} display={display} searchTarget={searchTarget} syncControl={syncControl}
     muted={data.mutedDirectConversations?.includes(selected.id.slice(0, 19)) ?? false} />
 }
 
 type ConversationProps = {
   conversation: Conversation
+  discoveries?: readonly StoredDiscovery[]
   radioKey: RadioKey
   muted: boolean
   options: DirectSendOptions
@@ -543,7 +546,7 @@ const idleObservation = { phase: 'idle' as const, error: null, dropped: 0, evict
 const noSubscription = () => () => {}
 const noObservation = () => idleObservation
 
-function ConversationView({ conversation, radioKey, options, direct, status, senderName, display, muted, searchTarget, syncControl }: ConversationProps) {
+function ConversationView({ conversation, discoveries, radioKey, options, direct, status, senderName, display, muted, searchTarget, syncControl }: ConversationProps) {
   const { active, preferences, read, formatTime, formatClock, formatDate, ownContact, contacts, channels, readChannelKey, mapPosition,
     observationSource, canObserve, regionNames, onPathMap, nodeSession, nodeReady, nodeBusy } = display
   const room = conversation.node?.type === 'room' ? conversation.node : undefined
@@ -554,6 +557,8 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   const [readError, setReadError] = useState('')
   const [hideRepeats, setHideRepeats] = useState(false)
   const [mentionName, setMentionName] = useState('')
+  const [mentionCaret, setMentionCaret] = useState<MentionCaret | null>(null)
+  const mentionListId = useId()
   const [search, setSearch] = useState('')
   const [previousSearchTarget, setPreviousSearchTarget] = useState(searchTarget)
   const [awayFromBottom, setAwayFromBottom] = useState(false)
@@ -562,6 +567,7 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   const [detailId, setDetailId] = useState<string | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const mentionPicker = useRef<HTMLDetailsElement>(null)
+  const composingMention = useRef(false)
   const messageList = useRef<HTMLOListElement>(null)
   const positioned = useRef(false)
   const following = useRef(true)
@@ -597,9 +603,15 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
   const byteCountId = `${draftId}-byte-count`
   const draftErrorId = `${draftId}-error`
   const mentionNames = useMemo(() => conversation.channel
-    ? channelMentionNames(contacts, conversation.messages, conversation.channel.index) : [],
-  [contacts, conversation.channel, conversation.messages])
+    ? channelMentionNames(contacts, conversation.messages, conversation.channel.index, discoveries) : [],
+  [contacts, conversation.channel, conversation.messages, discoveries])
   const selectedMention = mentionNames.includes(mentionName) ? mentionName : ''
+  const mentionQuery = active && isChannel && mentionCaret?.value === draft && !mentionCaret.dismissed
+    ? channelMentionQuery(draft, mentionCaret.start, mentionCaret.end) : null
+  const mentionPrefix = mentionQuery?.text.toLocaleLowerCase()
+  const suggestions = mentionPrefix === undefined ? []
+    : mentionNames.filter((name) => name.toLocaleLowerCase().startsWith(mentionPrefix)).slice(0, 5)
+  const highlight = Math.max(0, suggestions.findIndex((name) => name === mentionCaret?.highlighted))
   let limit: number | null = isChannel ? null : room ? maxRoomTextBytes : maxDirectTextBytes
   let invalid = ''
   try {
@@ -758,11 +770,18 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
     composer.current?.focus()
   }
 
-  function insertMention() {
-    if (!selectedMention) return
-    const selectionStart = composer.current?.selectionStart ?? draft.length
-    const selectionEnd = composer.current?.selectionEnd ?? selectionStart
-    const result = insertChannelMention(draft, selectedMention, selectionStart, selectionEnd)
+  function trackMentionCaret(input: HTMLTextAreaElement) {
+    if (!active || !isChannel || composingMention.current) return
+    const { value, selectionStart: start, selectionEnd: end } = input
+    setMentionCaret((current) => current?.value === value && current.start === start && current.end === end
+      ? current : { value, start, end })
+  }
+
+  function insertMention(name: string, range?: { start: number; end: number }) {
+    const selectionStart = range?.start ?? composer.current?.selectionStart ?? draft.length
+    const selectionEnd = range?.end ?? composer.current?.selectionEnd ?? selectionStart
+    const result = insertChannelMention(draft, name, selectionStart, selectionEnd)
+    setMentionCaret(null)
     updateDraft(result.text)
     setActionError('')
     if (mentionPicker.current) mentionPicker.current.open = false
@@ -1003,14 +1022,54 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
                       {mentionNames.map((name) => <option key={name} value={name}>{name}</option>)}
                     </select>
                   </label>
-                  <button type="button" disabled={!selectedMention} onClick={insertMention}>Insert mention</button>
+                  <button type="button" disabled={!selectedMention} onClick={() => insertMention(selectedMention)}>Insert mention</button>
                 </div> : <p>No names available. Type <code>@[name]</code> to mention someone.</p>}
               </div>
             </details>}
             <textarea id={draftId} ref={composer} rows={1} value={draft} aria-label="Message"
               placeholder={`Message ${conversation.title}`}
               aria-describedby={draft ? `${byteCountId} ${draftErrorId}` : draftErrorId}
-              onChange={(event) => updateDraft(event.currentTarget.value)} onKeyDown={(event) => {
+              aria-autocomplete={isChannel ? 'list' : undefined}
+              aria-controls={suggestions.length ? mentionListId : undefined}
+              aria-activedescendant={suggestions.length ? `${mentionListId}-${highlight}` : undefined}
+              onFocus={(event) => trackMentionCaret(event.currentTarget)}
+              onBlur={() => {
+                composingMention.current = false
+                setMentionCaret(null)
+              }}
+              onSelect={(event) => trackMentionCaret(event.currentTarget)}
+              onCompositionStart={() => {
+                composingMention.current = true
+                setMentionCaret(null)
+              }}
+              onCompositionEnd={(event) => {
+                composingMention.current = false
+                trackMentionCaret(event.currentTarget)
+              }}
+              onChange={(event) => {
+                updateDraft(event.currentTarget.value)
+                trackMentionCaret(event.currentTarget)
+              }} onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || composingMention.current) return
+                if (suggestions.length && mentionQuery && mentionCaret && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                  if (event.key === 'Tab' || event.key === 'Enter') {
+                    event.preventDefault()
+                    insertMention(suggestions[highlight], mentionQuery)
+                    return
+                  }
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    const step = event.key === 'ArrowDown' ? 1 : -1
+                    const next = (highlight + step + suggestions.length) % suggestions.length
+                    setMentionCaret({ ...mentionCaret, highlighted: suggestions[next] })
+                    return
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setMentionCaret({ ...mentionCaret, dismissed: true })
+                    return
+                  }
+                }
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !event.repeat) {
                   event.preventDefault()
                   if (roomCanPost && draft && !invalid && status.activeId === null && (conversation.recipient || conversation.channel)) {
@@ -1018,6 +1077,13 @@ function ConversationView({ conversation, radioKey, options, direct, status, sen
                   }
                 }
               }} />
+            {mentionQuery && suggestions.length > 0 && <div className="chat-tool-panel chat-mention-suggestions">
+              <div className="chat-mention-suggestions-header"><strong>Mentions</strong><span>Tab to insert</span></div>
+              <ul id={mentionListId} role="listbox" aria-label="Mention suggestions" onMouseDown={(event) => event.preventDefault()}>
+                {suggestions.map((name, index) => <li key={name} id={`${mentionListId}-${index}`} role="option"
+                  aria-selected={highlight === index} onClick={() => insertMention(name, mentionQuery)}>{name}</li>)}
+              </ul>
+            </div>}
             {draft && <span className="chat-byte-count" id={byteCountId}
               title={limit === null ? 'Connect to check the message limit' : 'UTF-8 bytes'}>
               {limit === null ? bytes : `${bytes}/${limit}`}<span className="chat-sr-only"> UTF-8 bytes</span>

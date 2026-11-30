@@ -134,9 +134,12 @@ is explicit and can create duplicates. If the result cannot be saved, keep the
 page open and retry saving the message changes; this does not retransmit.
 
 Incoming sender names are unverified and can be impersonated. A reply adds a
-name mention and a short quoted preview while keeping the existing draft. Use
-**Mention a name** to insert a saved contact or observed sender name, or type
-`@[name]` directly. Names containing `]` cannot be used by the reply or
+name mention and a short quoted preview while keeping the existing draft. Type
+`@` in a channel message to see suggestions from saved contacts, discovered
+companions, and senders heard in that channel. Recent activity comes first.
+Use the arrow keys to choose a name, Tab or Enter to insert it, or Escape to
+dismiss suggestions. You can also use **Mention a name** or type `@[name]`
+directly. Names containing `]` cannot be used by the reply or
 mention picker. Mentions are plain text, not verified identities. Right-click a channel
 message for its actions, or use the visible buttons below it. Copy, local deletion and blocking a sender name do not
 affect other devices. A possible-repeat filter retains the individual receipts,
