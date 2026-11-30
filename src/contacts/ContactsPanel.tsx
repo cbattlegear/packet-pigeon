@@ -339,7 +339,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
     requestAnimationFrame(() => searchField.current?.focus({ preventScroll: true }))
   }
 
-  return <div className="contact-workspace" data-detail={showDetail}>
+  return <div className="contact-workspace contact-workspace--split" data-detail={showDetail}>
     <aside className="contact-directory" aria-label="Contact directory">
       <header className="contact-directory-heading">
         <h1>Contacts</h1>
