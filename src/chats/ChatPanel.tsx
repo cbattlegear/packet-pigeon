@@ -34,7 +34,7 @@ import { imageLinkParts } from './image-links.ts'
 import type { ImageLinkPart } from './image-links.ts'
 import { canReactTo } from './reactions.ts'
 import { reactionEmojiSupport } from '../radio/reactions.ts'
-import { ReactionPicker } from './ReactionPicker.tsx'
+import { ReactionControls, ReactionIcon, ReactionPicker } from './ReactionPicker.tsx'
 import './chats.css'
 
 const defaultOptions: DirectSendOptions = { directAttempts: 4, floodAttempts: 4 }
@@ -43,6 +43,7 @@ const RemoteNodeLogin = lazy(async () => ({ default: (await import('../contacts/
 type SearchTarget = { id: string }
 
 type MessageContext = { id: string; trigger: HTMLElement; point?: { x: number; y: number }; channel: boolean }
+type ReactionAnchor = { id: string; trigger: HTMLElement }
 type MentionCaret = { value: string; start: number; end: number; highlighted?: string; dismissed?: boolean }
 
 type Props = {
@@ -104,17 +105,26 @@ function MessageContextActions({ context, onClose, children }: {
     const place = () => {
       const bounds = element.getBoundingClientRect()
       const anchor = context.trigger.getBoundingClientRect()
+      const padX = Math.min(8, Math.max(0, Math.floor((window.innerWidth - bounds.width) / 2)))
+      const padY = Math.min(8, Math.max(0, Math.floor((window.innerHeight - bounds.height) / 2)))
       const x = context.point?.x ?? anchor.right - bounds.width
       let y = context.point?.y ?? anchor.bottom + 4
-      if (!context.point && y + bounds.height > window.innerHeight) y = anchor.top - bounds.height - 4
-      element.style.left = `${Math.max(0, Math.min(x, window.innerWidth - bounds.width))}px`
-      element.style.top = `${Math.max(0, Math.min(y, window.innerHeight - bounds.height))}px`
+      if (!context.point && y + bounds.height > window.innerHeight - padY && anchor.top - bounds.height - 4 >= padY) {
+        y = anchor.top - bounds.height - 4
+      }
+      element.style.left = `${Math.max(padX, Math.min(x, window.innerWidth - bounds.width - padX))}px`
+      element.style.top = `${Math.max(padY, Math.min(y, window.innerHeight - bounds.height - padY))}px`
     }
     place()
-    element.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
-    if (context.point) return
+    ;(element.querySelector<HTMLElement>('button:not(:disabled)') ?? element).focus({ preventScroll: true })
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null
+    observer?.observe(element)
+    if (context.point) return () => observer?.disconnect()
     window.addEventListener('scroll', place, true)
-    return () => window.removeEventListener('scroll', place, true)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('scroll', place, true)
+    }
   }, [context])
   useEffect(() => {
     function dismiss(event: PointerEvent) {
@@ -124,7 +134,7 @@ function MessageContextActions({ context, onClose, children }: {
     function keydown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        context.trigger.focus({ preventScroll: true })
+        if (context.trigger.isConnected) context.trigger.focus({ preventScroll: true })
         onClose()
       }
     }
@@ -142,10 +152,11 @@ function MessageContextActions({ context, onClose, children }: {
       window.removeEventListener('scroll', scroll, true)
     }
   }, [context, onClose])
-  return createPortal(<div ref={menu} className="chat-context-actions" role="group"
+  return createPortal(<div ref={menu} className="chat-context-actions" role="group" tabIndex={-1}
     aria-label={context.channel ? 'Channel message context actions' : 'Message actions'}
     onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget) && (context.point || event.relatedTarget !== context.trigger)) onClose()
+      const next = event.relatedTarget as Node | null
+      if (next && !event.currentTarget.contains(next) && (context.point || next !== context.trigger)) onClose()
     }}>
     {children}
   </div>, document.body)
@@ -563,7 +574,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   const [previousSearchTarget, setPreviousSearchTarget] = useState(searchTarget)
   const [awayFromBottom, setAwayFromBottom] = useState(false)
   const [messageContext, setMessageContext] = useState<MessageContext | null>(null)
-  const [reactionMessage, setReactionMessage] = useState<string | null>(null)
+  const [reactionAnchor, setReactionAnchor] = useState<ReactionAnchor | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const mentionPicker = useRef<HTMLDetailsElement>(null)
@@ -596,6 +607,10 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   }
   const shown = useMemo(() => searchMessages(visible, search), [visible, search])
   const contextMessage = messageContext && shown.find((message) => message.id === messageContext.id)
+  const activeReactionMessage = reactionAnchor && shown.find((message) => message.id === reactionAnchor.id)
+  const reactionDisabled = !reactionEmojiSupport || senderName === null || nodeBusy || status.pending > 0
+  const reactionDisabledReason = !reactionEmojiSupport ? 'Emoji support unavailable.'
+    : senderName === null ? 'Connect radio to react.' : 'Finish pending actions first.'
   const detailMessage = detailId && conversation.messages.find((message) => message.id === detailId)
   const bytes = new TextEncoder().encode(draft).length
   const isChannel = conversation.id.startsWith('channel:')
@@ -800,17 +815,24 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   function messageActions(message: StoredMessage) {
     const sender = isChannel ? channelSender(message) : null
     const body = channelMessageBody(message)
-    const run = (action: () => void) => {
-      messageContext?.trigger.focus({ preventScroll: true })
+    const canReact = !conversation.node && canReactTo(message)
+    const closeContext = () => {
+      if (messageContext?.trigger.isConnected) messageContext.trigger.focus({ preventScroll: true })
       setMessageContext(null)
+    }
+    const run = (action: () => void) => {
+      closeContext()
       action()
     }
     return <>
-      {!conversation.node && canReactTo(message) && <button type="button"
-        disabled={!reactionEmojiSupport || senderName === null || nodeBusy || status.pending > 0}
-        title={senderName === null ? 'Connect this radio to react' : undefined}
-        aria-label={`React to message: ${body.slice(0, 40)}`}
-        onClick={() => run(() => setReactionMessage(message.id))}>React</button>}
+      {canReact && <div className="chat-context-reactions">
+        <ReactionControls
+          disabled={reactionDisabled}
+          disabledReason={reactionDisabledReason}
+          error={status.error}
+          onSend={(emoji) => direct.react(radioKey, message.id, emoji, options)}
+          onSent={closeContext} />
+      </div>}
       {message.text && <button type="button" onClick={() => run(() => void copy(message))}
         aria-label={`Copy message: ${message.text.slice(0, 40)}`}>Copy</button>}
       {conversation.channel && sender && mentionableName(sender)
@@ -923,6 +945,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                     if ((event.target as Element).closest('button, a, input, select, textarea, summary')
                       || window.getSelection()?.isCollapsed === false) return
                     event.preventDefault()
+                    setReactionAnchor(null)
                     setMessageContext({ id: message.id, point: { x: event.clientX, y: event.clientY },
                       trigger: event.currentTarget, channel: isChannel })
                   }}
@@ -939,7 +962,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                       </p>}
                     </> : message.text && <MessageText text={channelMessageBody(message)} channel={isChannel} ownName={senderName} />}
                     {message.reactions?.length ? <div className="chat-reaction-summary" role="group" aria-label="Message reactions">
-                      {message.reactions.map(({ emoji, count, senders }) => <details key={emoji}>
+                      {message.reactions.map(({ emoji, count, senders }) => <details key={emoji} title={senders.join(', ')}>
                         <summary aria-label={`${emoji}: ${count} reaction${count === 1 ? '' : 's'}`}>{emoji} {count}</summary>
                         <p>{senders.join(', ')}</p>
                       </details>)}
@@ -973,12 +996,30 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                       </div>
                     )}
                   </div>
-                  <button className="chat-message-menu" type="button" aria-label="Message actions"
-                    aria-expanded={messageContext?.id === message.id} onClick={(event) => {
-                      const trigger = event.currentTarget
-                      if (messageContext?.trigger === trigger) setMessageContext(null)
-                      else setMessageContext({ id: message.id, trigger, channel: isChannel })
-                    }}>⋯</button>
+                  <div className="chat-message-actions">
+                    {!conversation.node && canReactTo(message) && (
+                      <button className="chat-message-menu chat-message-react" type="button"
+                        disabled={reactionDisabled}
+                        title={reactionDisabled ? reactionDisabledReason : 'Add reaction'}
+                        aria-label={`React to message: ${channelMessageBody(message).slice(0, 40)}`}
+                        aria-haspopup="dialog"
+                        aria-expanded={reactionAnchor?.id === message.id}
+                        onClick={(event) => {
+                          const trigger = event.currentTarget
+                          setMessageContext(null)
+                          setReactionAnchor((current) => current?.id === message.id ? null : { id: message.id, trigger })
+                        }}>
+                        <ReactionIcon />
+                      </button>
+                    )}
+                    <button className="chat-message-menu" type="button" aria-label="Message actions"
+                      aria-expanded={messageContext?.id === message.id && !messageContext.point} onClick={(event) => {
+                        const trigger = event.currentTarget
+                        setReactionAnchor(null)
+                        if (messageContext?.trigger === trigger) setMessageContext(null)
+                        else setMessageContext({ id: message.id, trigger, channel: isChannel })
+                      }}>⋯</button>
+                  </div>
                 </li>
               </Fragment>
             )
@@ -989,9 +1030,15 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
       {messageContext && contextMessage && <MessageContextActions context={messageContext} onClose={() => setMessageContext(null)}>
         {messageActions(contextMessage)}
       </MessageContextActions>}
-      {reactionMessage && <ReactionPicker disabled={senderName === null || nodeBusy || status.pending > 0} error={status.error}
-        onClose={() => setReactionMessage(null)}
-        onSend={(emoji) => direct.react(radioKey, reactionMessage, emoji, options)} />}
+      {reactionAnchor && activeReactionMessage && !conversation.node && canReactTo(activeReactionMessage) && (
+        <ReactionPicker
+          trigger={reactionAnchor.trigger}
+          disabled={reactionDisabled}
+          disabledReason={reactionDisabledReason}
+          error={status.error}
+          onClose={() => setReactionAnchor(null)}
+          onSend={(emoji) => direct.react(radioKey, activeReactionMessage.id, emoji, options)} />
+      )}
       {active && detailMessage && <ShareModal title="Message details" close={() => setDetailId(null)}>
         <MessageDetails message={detailMessage} matches={channelMatches.get(detailMessage.id)}
           correlation={correlations.get(detailMessage.id)} display={display}

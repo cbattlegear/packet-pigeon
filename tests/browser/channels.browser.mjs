@@ -279,10 +279,8 @@ test('channel conversation shares messages, drafts, sending, receiving and react
   await conversation.getByText('New arrival', { exact: true }).waitFor()
 
   const alice = conversation.locator('[data-receipt-id="alice"]')
-  await alice.getByRole('button', { name: 'Message actions' }).click()
-  await page.getByRole('group', { name: 'Channel message context actions' })
-    .getByRole('button', { name: 'React to message: Hello' }).click()
-  await page.getByRole('dialog', { name: 'React to message' })
+  await alice.getByRole('button', { name: 'React to message: Hello', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Add reaction' })
     .getByRole('button', { name: 'React with Heart', exact: true }).click()
   await alice.getByText('❤️ 1', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.channelConversationSends.length), 2)

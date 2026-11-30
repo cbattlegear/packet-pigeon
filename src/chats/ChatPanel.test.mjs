@@ -60,7 +60,8 @@ test('renders hop counts and hides receipt diagnostics from the chat timeline', 
     const { ChatPanel } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
     const key = 'ab'.repeat(32)
     const messages = [
-      channelReceipt('first'), channelReceipt('second', { pathLength: 0xff, snrDb: null }),
+      { ...channelReceipt('first'), reactions: [{ emoji: '👍', count: 2, senders: ['Bob', 'You'] }] },
+      channelReceipt('second', { pathLength: 0xff, snrDb: null }),
       channelReceipt('brackets', { text: 'Bad]name: hello' }),
       channelReceipt('image', { text: 'Alice: @[Me] https://images.example/photo.png' }),
       channelReceipt('url-name', { text: 'Alice: @[https://images.example/name.png]' }),
@@ -73,6 +74,9 @@ test('renders hop counts and hides receipt diagnostics from the chat timeline', 
     }))
     const html = render(true)
     assert.match(html, />1 hop</)
+    assert.match(html, /aria-label="React to message: hello"/)
+    assert.doesNotMatch(html, /Bad\]name[\s\S]{0,400}aria-label="React to message:/)
+    assert.match(html, /<details title="Bob, You"><summary aria-label="👍: 2 reactions">👍 2<\/summary>/)
     assert.doesNotMatch(html, /matching queued receipts|path hashes|Direct receipt/)
     assert.doesNotMatch(html, /aria-label="Reply to Bad\]name"/)
     assert.doesNotMatch(html, />Delivered</)
