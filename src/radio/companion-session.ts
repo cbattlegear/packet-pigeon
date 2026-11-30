@@ -276,7 +276,8 @@ export class CompanionSession {
       ) })
       return
     }
-    if (target) await this.connectUsing(() => this.restoreConnection(target), target)
+    if (!target || target.transport === 'usb') return
+    await this.connectUsing(() => this.restoreConnection(target), target)
   }
 
   private async connectUsing(
@@ -1733,16 +1734,7 @@ export class CompanionSession {
     }
   }
 
-  private async restoreConnection(target: CompanionConnectionTarget): Promise<SelectedTransport> {
-    if (target.transport === 'usb') {
-      // Reopening a previously authorized Web Serial port can toggle DTR/RTS
-      // and reset some USB serial companions. Web Serial exposes no pre-open
-      // signal option, so a refresh must require an explicit user connection.
-      throw new CompanionError(
-        'reconnect-failed',
-        'Automatic USB restoration is unavailable because reopening a serial port may reset the radio. Use Connect USB to reconnect.',
-      )
-    }
+  private async restoreConnection(target: Extract<CompanionConnectionTarget, { transport: 'bluetooth' }>): Promise<SelectedTransport> {
     const bluetooth = (this.bluetoothEnvironment ?? browserBluetoothEnvironment()).bluetooth
     if (!bluetooth?.getDevices) {
       throw new CompanionError(

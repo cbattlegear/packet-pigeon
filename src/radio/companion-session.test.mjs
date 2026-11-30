@@ -3407,7 +3407,7 @@ test('ownership and port enumeration failures give actionable errors', async () 
   assert.match(session.getSnapshot().error.message, /permissions/)
 })
 
-test('refresh restoration never reopens a USB port that may reset the radio', async () => {
+test('refresh restoration leaves USB disconnected without reopening a port that may reset the radio', async () => {
   let saved = null
   const originalPersistence = {
     load: () => saved,
@@ -3450,9 +3450,8 @@ test('refresh restoration never reopens a USB port that may reset the radio', as
     },
   })
   await restored.restore()
-  assert.equal(restored.getSnapshot().phase, 'error')
-  assert.equal(restored.getSnapshot().error.code, 'reconnect-failed')
-  assert.match(restored.getSnapshot().error.message, /may reset the radio/)
+  assert.equal(restored.getSnapshot().phase, 'idle')
+  assert.equal(restored.getSnapshot().error, null)
   assert.equal(scans, 0)
   assert.equal(choices, 0)
   assert.equal(opens, 0)
@@ -3466,28 +3465,6 @@ test('refresh restoration never reopens a USB port that may reset the radio', as
   assert.deepEqual(restoredPort.commands.map(([code]) => code), [22, 1, 4])
   await restored.disconnect()
   assert.equal(saved, null)
-})
-
-test('USB restore fails closed before serial enumeration or handshake', async () => {
-  const target = {
-    version: 1, transport: 'usb', publicKey: 'ab'.repeat(32), vendorId: 1, productId: 2,
-  }
-  const persistence = { load: () => target, save: () => {}, clear: () => {} }
-
-  const candidates = [workingPort(), workingPort(0xcd)]
-  let enumerations = 0
-  const refused = sessionWith(workingPort(), 1000, {
-    connectionPersistence: persistence,
-    environment: {
-      secureContext: true,
-      serial: { getPorts: async () => { enumerations++; return candidates } },
-    },
-  })
-  await refused.restore()
-  assert.equal(refused.getSnapshot().error.code, 'reconnect-failed')
-  assert.match(refused.getSnapshot().error.message, /Use Connect USB/)
-  assert.equal(enumerations, 0)
-  assert.deepEqual(candidates.map((port) => port.commands), [[], []])
 })
 
 test('command 22 is not written until an explicit USB open has completed', async () => {
