@@ -21,6 +21,7 @@ import { discoveryEntries, discoveryPathNodes } from '../discovery/model.ts'
 import { conversations, unreadReceipts } from '../chats/model.ts'
 import type { DirectStatus } from '../integration/direct-messages.ts'
 import type { RepeaterMessageSync } from './RepeaterCli.tsx'
+import { RepeaterManagement } from './RepeaterManagement.tsx'
 import './contacts.css'
 
 type ContactsProps = {
@@ -226,6 +227,7 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
   const visited = visibleContacts(entries, { search, role, sort, favorites })
   const picked = entries.filter((contact) => selected.has(contact.publicKey))
   const detail = entries.find((contact) => contact.publicKey === detailKey)
+  const repeater = detail?.details?.type === 2 ? detail : null
 
   function toggle(key: string) {
     setSelected((previous) => {
@@ -370,6 +372,10 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
         {detail ? (
           <ContactDetails contact={detail} busy={busy} canWrite={canWrite} location={location} locate={locate}
             onMap={onMap} onShare={onShare} copyKey={copyKey} edit={edit} remove={() => void remove([detail])}
+            primaryAction={repeater && <RepeaterManagement
+              key={`${radioKey}:${repeater.publicKey}:${canWrite}:${repeater.details?.pathLength}:${repeater.details?.pathHex}`}
+              active={active} session={session} messageSync={messageSync} contact={repeater} radioKey={radioKey}
+              ready={canWrite} busy={busy || radioBusy} contacts={entries} onMap={onPathMap} />}
             radioControls={<>
               {(detail.details?.type === 3 || detail.details?.type === 4) && detail.publicKey !== radioKey &&
                 <Suspense fallback={null}>
@@ -379,7 +385,7 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
               {detail.publicKey !== radioKey && <ContactTelemetry key={`telemetry:${detail.publicKey}`} active={active} session={session}
                 radioKey={radioKey} contactKey={detail.publicKey} ready={canWrite} firmware={firmware} radioBusy={busy || radioBusy}
                 label={detail.details?.type === 4 ? 'Sensor telemetry' : undefined} />}
-              {detail.details && <ContactRadioActions key={detail.publicKey} session={session} messageSync={messageSync}
+              {detail.details && <ContactRadioActions key={detail.publicKey} session={session}
                 contact={detail} contacts={entries} radioKey={radioKey} ready={canWrite} framed={framed}
                 firmware={firmware} busy={busy || radioBusy} onMap={onPathMap} additionalPathNodes={additionalPathNodes} />}
             </>} />
@@ -409,12 +415,13 @@ function contactLabel(contact: ContactEntry) {
 }
 
 function ContactDetails({
-  contact, busy, canWrite, location, locate, onMap, onShare, copyKey, edit, remove, radioControls,
+  contact, busy, canWrite, location, locate, onMap, onShare, copyKey, edit, remove, primaryAction, radioControls,
 }: {
   contact: ContactEntry; busy: boolean; canWrite: boolean; location: Coordinates | null
   locate: () => void; onMap: ContactsProps['onMap']; copyKey: (key: string) => Promise<void>
   onShare?: ContactsProps['onShare']
   edit: (change: ContactPreferenceEdit, success: string) => Promise<void>; remove: () => void
+  primaryAction?: ReactNode
   radioControls: ReactNode
 }) {
   const position = contactPosition(contact.details)
@@ -422,7 +429,10 @@ function ContactDetails({
   const lastHeard = contact.details?.lastAdvertisedAt
   return (
     <section className="contact-details" aria-labelledby="contact-detail-heading">
-      <h2 id="contact-detail-heading">{contact.displayName}</h2>
+      <div className="contact-detail-header">
+        <h2 id="contact-detail-heading">{contact.displayName}</h2>
+        {primaryAction}
+      </div>
       <dl>
         <dt>Role</dt><dd>{roleLabel(contact.details?.type)}</dd>
         <dt>Public key</dt><dd><code>{contact.publicKey}</code></dd>

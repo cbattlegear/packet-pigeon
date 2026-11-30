@@ -201,7 +201,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
   const [syncRequested, setSyncRequested] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
-  const panel = useRef<HTMLDetailsElement | null>(null)
+  const panel = useRef<HTMLDivElement>(null)
   const queryInput = useRef<HTMLInputElement>(null)
   const syncStatus = useSyncExternalStore(messageSync.subscribe, messageSync.getSnapshot)
   const term = query.trim().toLowerCase()
@@ -718,26 +718,19 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
     sendChoice(command)
   }
 
-  return <details className="repeater-cli" ref={panel}>
-    <summary>Administrator CLI</summary>
-    <details className="cli-help">
-      <summary>About repeater commands</summary>
-      <p>Choose a supported query or confirmed management action. Commands are never retried automatically.
-        Replies sync automatically with other messages while connected; history here lasts while this repeater stays selected.</p>
-      <p>Companion firmware v1.11 and earlier may cause CLI commands to be ignored. Upgrade the companion firmware if commands do not receive replies.</p>
-      <p>Reply tags help match responses, but a delayed reply from an earlier browser session can still be mistaken for a new one.</p>
-      <p>Enter a supported read-only query such as <code>get freq</code> or <code>region get #North</code>.
-        This is not an unrestricted console: use the management controls for changes, and do not enter passwords or private keys.
-        The field clears on submission; synced replies are saved with messages.</p>
-    </details>
-    <form className="contact-actions" onSubmit={submitQuery}>
-      <label>Read-only CLI query
-        <input ref={queryInput} type="text" autoComplete="off" spellCheck={false} required
-          disabled={!ready || busy || pending || syncStatus.syncing} />
-      </label>
-      <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Send read-only query</button>
-    </form>
-    <label className="cli-search">Search CLI commands, forms, and history
+  return <div className="repeater-cli" ref={panel}>
+    <h3>Administrator CLI</h3>
+    <nav className="repeater-cli-nav" aria-label="Jump to an admin tool">
+      {['History', 'Network and timing', 'Radio parameters', 'Logging and bridging', 'Advertisement schedule',
+        'Access and passwords', 'Identity and location'].map((name) => (
+        <button type="button" key={name} onClick={() => {
+          const destination = panel.current?.querySelector<HTMLElement>(`[data-cli-destination="${name}"]`)
+          destination?.focus({ preventScroll: true })
+          destination?.scrollIntoView({ block: 'start' })
+        }}>{name}</button>
+      ))}
+    </nav>
+    <label className="cli-search">Search commands, settings, and history
       <input type="search" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
     </label>
     {choices.length > 0 ? <ul className="repeater-cli-choices" aria-label="Available CLI commands">
@@ -795,11 +788,24 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         void messageSync.sync()
       }}>Sync messages for replies</button>
     </div>
+    <form className="contact-actions" onSubmit={submitQuery}>
+      <label>Read-only CLI query
+        <input ref={queryInput} type="text" autoComplete="off" spellCheck={false} required
+          disabled={!ready || busy || pending || syncStatus.syncing} />
+      </label>
+      <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Send read-only query</button>
+    </form>
+    <details className="cli-help">
+      <summary>About repeater commands</summary>
+      <p>Use supported read-only queries such as <code>get freq</code> and the management forms to make changes.
+        Keep passwords and private keys out of the CLI. Synced replies are saved with messages.</p>
+      <p>Companion firmware v1.11 and earlier may cause CLI commands to be ignored. Late replies may be misattributed.</p>
+    </details>
     {pending && <p role="status">Sending to the radio…</p>}
     {syncRequested && syncStatus.error && <p role="alert">{syncStatus.error}</p>}
     {error && <p role="alert">{error}</p>}
     <div className="cli-history-heading">
-      <h4>CLI history</h4>
+      <h4 tabIndex={-1} data-cli-destination="History">CLI history</h4>
       <button type="button" disabled={!history.length || pending} onClick={() => setHistory([])}>Clear CLI history</button>
     </div>
     {history.length > 0 && <p>Sending a read-only query again creates a new request over the mesh.
@@ -919,7 +925,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         </li>)}
       </ol>}
     <h4 className="cli-management">Management forms</h4>
-    <h5 className="cli-form-heading">Network and timing</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Network and timing">Network and timing</h5>
     <details data-cli-section="clock">
       <summary>{managementForms.clock.title}</summary>
       <p>{repeaterClockWarning} This sends the entered time, not the browser or connected radio's clock.</p>
@@ -1171,7 +1177,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set receive-delay base</button>
       </form>
     </details>
-    <h5 className="cli-form-heading">Radio parameters</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Radio parameters">Radio parameters</h5>
     <details data-cli-section="batteryCalibration">
       <summary>{managementForms.batteryCalibration.title}</summary>
       <p>{repeaterAdcMultiplierSafety}</p>
@@ -1345,7 +1351,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         ))}
       </div>
     </details>
-    <h5 className="cli-form-heading">Logging and bridging</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Logging and bridging">Logging and bridging</h5>
     <details data-cli-section="packetLog">
       <summary>{managementForms.packetLog.title}</summary>
       <p>These actions send separate commands and require confirmation. On repeater v1.14.1 the log stores packet metadata
@@ -1453,7 +1459,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set RS-232 bridge baud rate</button>
       </form>
     </details>
-    <h5 className="cli-form-heading">Advertisement schedule</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Advertisement schedule">Advertisement schedule</h5>
     <details data-cli-section="advertInterval">
       <summary>{managementForms.advertInterval.title}</summary>
       <p>Changing an interval affects future transmissions. Use 0 to disable. Local intervals are even minutes
@@ -1477,7 +1483,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set interval</button>
       </form>
     </details>
-    <h5 className="cli-form-heading">Access and passwords</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Access and passwords">Access and passwords</h5>
     <details data-cli-section="removeAccess">
       <summary>{managementForms.removeAccess.title}</summary>
       <p>Enter the client's full 64-character hexadecimal public key, not the six-byte prefix shown by access-list inspection.
@@ -1552,7 +1558,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set guest password</button>
       </form>
     </details>
-    <h5 className="cli-form-heading">Identity and location</h5>
+    <h5 className="cli-form-heading" tabIndex={-1} data-cli-destination="Identity and location">Identity and location</h5>
     <details data-cli-section="name">
       <summary>{managementForms.name.title}</summary>
       <p>The field starts empty. Read the stored name first; this does not change the public key or send an advertisement.
@@ -1671,7 +1677,7 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
         <button type="submit" disabled={!ready || busy || pending || syncStatus.syncing}>Set longitude</button>
       </form>
     </details>
-  </details>
+  </div>
 }
 
 function NeighborReport({ reply, syncedAt, name, repeaterPosition, nodes, onMap }: {

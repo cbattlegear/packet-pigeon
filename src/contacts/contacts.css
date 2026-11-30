@@ -114,6 +114,14 @@
 
 .contact-details { background: var(--canvas); }
 
+.contact-detail-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+}
+
 .contact-details dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -144,18 +152,182 @@
   border-radius: 6px;
 }
 
-.contact-radio-actions summary {
+:is(.contact-radio-actions, .repeater-dialog) summary {
   cursor: pointer;
   font-weight: 600;
 }
 
-.contact-radio-actions details[open] summary {
+.contact-radio-actions details[open] > summary {
   margin-bottom: 8px;
 }
 
-.contact-radio-actions .repeater-cli {
+.contact-workspace .repeater-primary:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.contact-workspace .repeater-primary:not(:disabled):hover { background: var(--accent-hover); }
+
+.repeater-dialog {
+  --panel-padding: 24px;
+  width: min(55rem, calc(100% - 40px));
+  max-height: calc(100dvh - 48px);
+  max-width: none;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--raised);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.repeater-dialog::backdrop { background: light-dark(rgb(24 28 36 / 42%), rgb(0 0 0 / 66%)); }
+.repeater-dialog[open] { display: flex; flex-direction: column; }
+.repeater-dialog[data-mode='login'] { width: min(29rem, calc(100% - 40px)); }
+.repeater-dialog[data-mode='management'] { height: min(39rem, calc(100dvh - 48px)); }
+.repeater-dialog h3 { margin: 0; font-size: 1.125rem; line-height: 1.35; }
+.repeater-panel-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px var(--panel-padding) 16px;
+}
+
+.repeater-panel-heading h2 { font-size: 1.375rem; line-height: 1.25; letter-spacing: -0.02em; }
+.repeater-panel-meta { margin-top: 4px; color: var(--muted); font-size: 0.875rem; }
+.contact-workspace button.repeater-close {
+  flex: none;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.contact-workspace button.repeater-close:hover { background: var(--hover-surface); color: var(--ink); }
+.repeater-panel-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 16px;
+  padding: 20px var(--panel-padding) 24px;
   background: var(--surface);
-  padding: 12px 16px;
+  border-block-start: 1px solid var(--border);
+}
+
+.repeater-view-nav {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0 var(--panel-padding);
+}
+
+.contact-workspace .repeater-view-nav button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.contact-workspace .repeater-view-nav button:hover { background: var(--hover-surface); color: var(--ink); }
+.contact-workspace .repeater-view-nav button[aria-pressed='true'] { color: var(--accent-text); border-bottom-color: var(--accent); }
+.repeater-view-nav button:focus-visible { outline-offset: -3px; }
+.repeater-panel-footer, .repeater-section-heading, .repeater-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  justify-content: space-between;
+}
+
+.repeater-panel-footer {
+  padding: 8px var(--panel-padding);
+  border-top: 1px solid var(--border);
+}
+
+.contact-workspace .repeater-panel-footer button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.contact-workspace .repeater-panel-footer button:not(:disabled):hover { background: var(--hover-surface); color: var(--ink); }
+.repeater-signin, .repeater-login-form, .repeater-credential-form { display: grid; gap: 12px; }
+.repeater-login-form > button { width: 100%; }
+.repeater-login-form .repeater-remember {
+  justify-self: start;
+  min-height: 36px;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+
+.repeater-remember input { width: 1rem; height: 1rem; margin: 0; }
+.repeater-remembered { display: flex; flex-wrap: wrap; gap: 8px; }
+.repeater-credentials { border-top: 1px solid var(--border); padding-top: 8px; }
+.repeater-credentials > summary, .repeater-help > summary { padding: 6px 0; font-size: 0.875rem; }
+.repeater-credentials > summary span { margin-inline-start: 8px; color: var(--success); font-weight: 400; }
+.repeater-credential-form { margin-block: 8px; }
+.repeater-help { color: var(--muted); font-size: 0.875rem; }
+.repeater-help p { max-width: 68ch; }
+.repeater-dialog [role='alert'] { color: var(--error); }
+.repeater-feedback {
+  padding: 8px var(--panel-padding);
+  border-top: 1px solid var(--border);
+  background: var(--canvas);
+  font-size: 0.875rem;
+}
+
+.repeater-empty { margin: 16px 0; color: var(--muted); }
+.contact-details .repeater-status-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 20px;
+  margin: 16px 0;
+}
+
+.repeater-status-grid > div { padding: 12px 0; border-top: 1px solid var(--border); }
+.repeater-status-grid dt { color: var(--muted); font-size: 0.875rem; }
+.repeater-status-grid dd { margin-top: 4px; font-size: 1.125rem; font-variant-numeric: tabular-nums; }
+.repeater-view ul:not(.repeater-cli-choices) { padding-inline-start: 20px; }
+.repeater-view > div > p:has(time) { color: var(--muted); font-size: 0.875rem; }
+.repeater-view > .repeater-help { margin-top: 16px; }
+.repeater-cli-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.contact-workspace .repeater-cli-nav button {
+  background: var(--raised);
+  border-color: var(--border);
+  font-size: 0.875rem;
+}
+
+.contact-workspace .repeater-cli-nav button:hover { background: var(--hover-surface); }
+
+@media (max-width: 560px) {
+  .repeater-dialog, .repeater-dialog[data-mode='login'], .repeater-dialog[data-mode='management'] {
+    --panel-padding: 16px;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .repeater-view-nav { gap: 4px; }
+  .contact-workspace .repeater-view-nav button { flex: 1; padding-inline: 4px; }
+  .repeater-panel-footer { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  .contact-details .repeater-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .repeater-cli :is(.cli-search, .cli-history-heading, .cli-management) { margin-top: 18px; }
