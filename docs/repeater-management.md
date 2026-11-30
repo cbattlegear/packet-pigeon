@@ -9,8 +9,8 @@ Select a saved repeater in Contacts and choose **Manage repeater**. After login,
 
 **Log in** sends a request using the repeater's
 current saved route (or flood if no route is known). The reported guest or
-admin role comes from the repeater. Status is requested separately and never
-automatically. A blank password can use existing access-list authorization; a
+admin role comes from the repeater. Use **Request status** to view a status
+snapshot. A blank password can use existing access-list authorization; a
 blank guest password can also grant guest access to a new radio.
 Check **Remember password** to save a nonempty password after a successful
 login. The saved password is scoped to the connected radio and repeater and

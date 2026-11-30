@@ -718,7 +718,7 @@ export class CompanionSession {
               try { await verifyRepeaterLogin(link, key, result.role, this.subscribeToPushes, request) }
               catch (cause) {
                 request.throwIfAborted()
-                throw new Error('Could not verify repeater access. Try logging in again.', { cause })
+                throw new Error('Could not verify repeater access. Try again or reconnect and log in.', { cause })
               }
               uncertain.delete(key)
               verifiedRetry = true
