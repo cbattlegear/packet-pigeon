@@ -111,6 +111,54 @@ test('cached chat navigation, search, unread markers, scrolling and keyboard dra
   assert.ok(read.length > 1 && read.length < 41, `Only visible receipts should be read, got ${read.length}`)
 })
 
+test('closing during the draft debounce warns and lets the draft save before reloading', async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } })
+  t.after(() => context.close())
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  const radio = 'ab'.repeat(32)
+  const contact = '01'.repeat(32)
+  const conversationId = `direct:${contact}`
+  const text = 'Keep this draft'
+  await page.goto(`${url}#settings`)
+  await page.getByLabel('Save draft edits between visits').check()
+  await page.evaluate(async ({ radio, contact }) => {
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    const storage = await openRadioStorage()
+    try {
+      await storage.update(radioKeyFromPublicKey(radio), {
+        contacts: [{ publicKey: contact, name: 'Friend', details: {
+          type: 1, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0, latitude: 0, longitude: 0,
+          lastModifiedAt: 0,
+        } }],
+      })
+    } finally { storage.close() }
+  }, { radio, contact })
+  await page.reload()
+  await page.getByRole('link', { name: 'Chats' }).click()
+  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await page.getByLabel('New chat').selectOption(conversationId)
+  const draft = page.getByRole('region', { name: 'Conversation with Friend' }).getByLabel('Message', { exact: true })
+
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(Date.now() + 1000))
+  await draft.click()
+  await draft.fill(text)
+  assert.equal(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))), false)
+  const [warning] = await Promise.all([page.waitForEvent('dialog'), page.close({ runBeforeUnload: true })])
+  await warning.dismiss()
+  assert.equal(warning.type(), 'beforeunload')
+  assert.equal(await draft.inputValue(), text)
+
+  await page.clock.runFor(350)
+  await page.clock.resume()
+  await page.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+  await page.reload()
+  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await page.getByLabel('New chat').selectOption(conversationId)
+  assert.equal(await draft.inputValue(), text)
+})
+
 test('session-only drafts remain accessible after their contact and channel are removed', async (t) => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 } })
   t.after(() => context.close())

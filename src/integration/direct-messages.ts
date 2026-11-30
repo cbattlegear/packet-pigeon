@@ -93,7 +93,15 @@ export class DirectMessages {
   }
 
   private pendingCount() {
-    return this.pendingChanges.length + this.pendingDrafts.size
+    let count = this.pendingChanges.length + this.pendingDrafts.size
+    for (const name of this.bufferedDrafts.keys()) {
+      if (!this.pendingDrafts.has(name)) count++
+    }
+    return count
+  }
+
+  private hasPendingWrites() {
+    return this.pendingChanges.length > 0 || this.pendingDrafts.size > 0
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -221,7 +229,8 @@ export class DirectMessages {
     const name = `${key}:${conversationId}`
     const previous = this.draft(key, conversationId)
     this.draftEditsThisVisit.set(name, text)
-    if (previous !== text) this.update({})
+    const pending = this.pendingCount()
+    if (previous !== text || pending !== this.status.pending) this.update({ pending })
   }
 
   readonly editDraft = (key: RadioKey, conversationId: string, text: string, persist = true) => {
@@ -432,7 +441,7 @@ export class DirectMessages {
       const conversationId = `direct:${target}`
       await this.saveDraft(key, conversationId, text, persistDraft)
       if (!this.isConnected(key)) throw new Error('Connect the selected radio before sending. Your draft was kept.')
-      if (this.pendingCount()) throw new Error('Retry saving the pending message changes before sending.')
+      if (this.hasPendingWrites()) throw new Error('Retry saving the pending message changes before sending.')
       if (active.cancelled) throw new Error('Sending was cancelled. Your draft was kept.')
       const result = await this.apply(key, {
         kind: 'begin', id, recipient: target, text, options: valid, now: Date.now(),
@@ -461,7 +470,7 @@ export class DirectMessages {
       if (!this.isConnected(key) || !snapshot.device) throw new Error('Connect the selected radio before sending. Your draft was kept.')
       const senderName = snapshot.device.name
       channelTextBytes(text, senderName)
-      if (this.pendingCount()) throw new Error('Retry saving the pending message changes before sending.')
+      if (this.hasPendingWrites()) throw new Error('Retry saving the pending message changes before sending.')
       const result = await this.applyChannel(key, {
         kind: 'begin', id: active.id, index, channelName, senderName, text, now: Date.now(),
         clearDraft: !resend && persistDraft,
@@ -484,7 +493,7 @@ export class DirectMessages {
     try {
       active = this.start(key, crypto.randomUUID())
       if (!this.isConnected(key)) throw new Error('Connect the selected radio before reacting.')
-      if (this.pendingCount()) throw new Error('Retry saving pending message changes before reacting.')
+      if (this.hasPendingWrites()) throw new Error('Retry saving pending message changes before reacting.')
       const storage = await this.openStorage()
       let data: RadioData | null
       try { data = await storage.read(key) }
@@ -600,7 +609,7 @@ export class DirectMessages {
       const valid = validateDirectOptions(options)
       active = this.start(key, id)
       if (!this.isConnected(key)) throw new Error('Connect the selected radio before retrying.')
-      if (this.pendingCount()) throw new Error('Retry saving the pending message changes before retrying.')
+      if (this.hasPendingWrites()) throw new Error('Retry saving the pending message changes before retrying.')
       if (active.cancelled) throw new Error('Retry was cancelled.')
       const result = await this.apply(key, { kind: 'retry', id, options: valid, now: Date.now() }, false)
       if (!result.message?.outgoing) throw new Error('The outgoing message could not be saved.')
