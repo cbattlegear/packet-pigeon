@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { CompanionSession } from '../radio/companion-session.ts'
 import { repeaterNeighborOrders } from '../radio/repeater-management.ts'
@@ -63,6 +63,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
   const [rebootNotice, setRebootNotice] = useState('')
   const [rememberPassword, setRememberPassword] = useState(false)
   const [remembered, setRemembered] = useState(false)
+  const [rememberLookupFailed, setRememberLookupFailed] = useState(false)
   const [forgetting, setForgetting] = useState(false)
   const password = useRef<HTMLInputElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -90,15 +91,26 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
 
   useEffect(() => () => request.current?.abort(new Error('Stopped waiting for the repeater.')), [])
 
+  const refreshRemembered = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const saved = await session.hasRememberedRepeaterPassword(radioKey, contact.publicKey)
+      if (!signal?.aborted) {
+        setRemembered(saved)
+        setRememberLookupFailed(false)
+      }
+      return true
+    } catch {
+      if (!signal?.aborted) setRememberLookupFailed(true)
+      return false
+    }
+  }, [session, radioKey, contact.publicKey])
+
   useEffect(() => {
     if (!open || !showLogin) return
-    let current = true
-    void session.hasRememberedRepeaterPassword(radioKey, contact.publicKey).then(
-      (saved) => { if (current) setRemembered(saved) },
-      () => { if (current) setRemembered(false) },
-    )
-    return () => { current = false }
-  }, [open, showLogin, session, radioKey, contact.publicKey])
+    const check = new AbortController()
+    void refreshRemembered(check.signal)
+    return () => check.abort()
+  }, [open, showLogin, refreshRemembered])
 
   useLayoutEffect(() => {
     const panel = dialog.current
@@ -161,9 +173,8 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
       }
       if (operation === 'status' && 'batteryMv' in result) setStatus(result)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The repeater request failed.')
-      if (operation === 'resume') {
-        setRemembered(await session.hasRememberedRepeaterPassword(radioKey, contact.publicKey).catch(() => false))
+      if (operation !== 'resume' || controller.signal.aborted || await refreshRemembered(controller.signal)) {
+        setError(reason instanceof Error ? reason.message : 'The repeater request failed.')
       }
     } finally {
       if (request.current === controller) request.current = null
@@ -177,6 +188,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
     try {
       await session.forgetRepeaterPassword(radioKey, contact.publicKey)
       setRemembered(false)
+      setRememberLookupFailed(false)
     } catch {
       setError('This browser could not remove the remembered password.')
     } finally {
@@ -295,6 +307,10 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
             </label>
             <button type="submit" className="repeater-primary" disabled={blocked}>{pending ? 'Logging in…' : 'Log in'}</button>
           </form>
+          {rememberLookupFailed && <div>
+            <p role="alert">Can’t check for a remembered password. Allow site storage and try again, or enter the repeater password.</p>
+            <button type="button" onClick={() => void refreshRemembered()}>Check saved password again</button>
+          </div>}
           {remembered && <div className="repeater-remembered">
             <button type="button" disabled={blocked || forgetting}
               onClick={() => { if (password.current) password.current.value = ''; void run('resume') }}>Log in with remembered password</button>

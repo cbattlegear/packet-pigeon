@@ -251,13 +251,37 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
   assert.equal(browserStorage.includes('VaultSecret!'), false)
   assert.equal(browserStorage.includes('Unique fixture passphrase 123'), false)
   assert.match(browserStorage, /packet-pigeon:repeater-credential:v1:/)
+  await page.addInitScript(() => {
+    window.blockRememberedPassword = true
+    const openFromBrowser = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (name, ...args) {
+      if (name === 'packet-pigeon-repeater-passwords' && window.blockRememberedPassword) {
+        throw new DOMException('Site storage is blocked', 'SecurityError')
+      }
+      return openFromBrowser.call(this, name, ...args)
+    }
+  })
   await page.reload()
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
   await page.getByRole('button', { name: /^Target relay/ }).click()
   await manage.click()
+  const retryStorage = panel.getByRole('button', { name: 'Check saved password again' })
+  await panel.getByRole('alert').getByText(/Allow site storage and try again/).waitFor()
+  assert.equal(await resume.count(), 0)
+  await page.evaluate(() => { window.blockRememberedPassword = false })
+  await retryStorage.click()
   await resume.waitFor()
+  await retryStorage.waitFor({ state: 'detached' })
+  await page.evaluate(() => { window.blockRememberedPassword = true })
+  await resume.click()
+  await retryStorage.waitFor()
+  assert.equal(await resume.count(), 1)
+  assert.equal(await panel.getByRole('button', { name: 'Forget remembered password' }).count(), 1)
   assert.equal(await page.evaluate(() => window.radioChanges.length), 0)
+  await page.evaluate(() => { window.blockRememberedPassword = false })
+  await retryStorage.click()
+  await retryStorage.waitFor({ state: 'detached' })
   await resume.click()
   await page.getByText(/Login reported guest access/).waitFor()
   assert.deepEqual(await page.evaluate(() => window.radioChanges.at(-1).slice(33)), [...new TextEncoder().encode('fixture'), 0])
