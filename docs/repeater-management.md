@@ -1,9 +1,10 @@
 # Repeater management
 
-Select a saved repeater in Contacts and choose **Manage repeater**. After login,
+Select a saved repeater in Contacts and choose **Manage repeater** to open
+management in the workspace beside the directory. After login,
 **Overview** and **Neighbors** are available. Administrator access also opens
-**Access** and **Admin tools**. Close the panel to return to Contacts, or choose
-**Switch access** to log in with a different password.
+**Access** and **Admin tools**. Choose **Contact details** to return to the
+contact, or **Switch access** to log in with a different password.
 
 ## Sign-in and saved credentials
 

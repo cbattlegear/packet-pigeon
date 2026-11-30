@@ -24,6 +24,8 @@ type Props = {
   busy: boolean
   contacts: readonly ContactEntry[]
   active: boolean
+  open: boolean
+  onBack: () => void
   onMap?: (path: MapPath) => void
 }
 
@@ -37,8 +39,7 @@ const neighborOrderLabels: Record<RepeaterNeighborOrder, string> = {
 const views = ['Overview', 'Neighbors', 'Access', 'Admin tools'] as const
 type View = (typeof views)[number]
 
-export function RepeaterManagement({ session, messageSync, contact, radioKey, ready, busy, contacts, active, onMap }: Props) {
-  const [open, setOpen] = useState(false)
+export function RepeaterManagement({ session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
   const [editingLogin, setEditingLogin] = useState(false)
   const [view, setView] = useState<View>('Overview')
   const [login, setLogin] = useState<RepeaterLogin | null>(null)
@@ -66,7 +67,6 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
   const [rememberLookupFailed, setRememberLookupFailed] = useState(false)
   const [forgetting, setForgetting] = useState(false)
   const password = useRef<HTMLInputElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const titleId = useId()
@@ -106,39 +106,28 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
   }, [session, radioKey, contact.publicKey])
 
   useEffect(() => {
-    if (!open || !showLogin) return
+    if (!active || !open || !showLogin) return
     const check = new AbortController()
     void refreshRemembered(check.signal)
     return () => check.abort()
-  }, [open, showLogin, refreshRemembered])
+  }, [active, open, showLogin, refreshRemembered])
 
   useLayoutEffect(() => {
-    const panel = dialog.current
-    if (!panel) return
-    if (!open || !active) {
-      if (panel.open) panel.close()
-      return
-    }
-    if (!panel.open) panel.showModal()
+    if (!open || !active) return
     const focusTarget = showLogin && !password.current?.disabled ? password.current : heading.current
     focusTarget?.focus()
     if (body.current) body.current.scrollTop = 0
   }, [open, active, showLogin])
 
-  function closePanel() {
-    setOpen(false)
+  function goBack() {
     setEditingLogin(false)
     setRememberPassword(false)
+    onBack()
   }
 
   function selectView(next: View) {
     setView(next)
     if (body.current) body.current.scrollTop = 0
-  }
-
-  function showMap(path: MapPath) {
-    dialog.current?.close()
-    onMap?.(path)
   }
 
   async function run(operation: 'login' | 'resume' | 'vault' | 'status', secret = '', remember = false) {
@@ -261,20 +250,18 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
     }
   }
 
-  return <>
-    <button type="button" className="repeater-primary" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-      Manage repeater
-    </button>
-    <dialog ref={dialog} className="repeater-dialog" data-mode={showLogin ? 'login' : 'management'}
-      aria-labelledby={titleId} onClose={closePanel}>
+  return <section className="repeater-pane" hidden={!open} aria-label="Repeater management"
+    onKeyDown={(event) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) goBack()
+    }}>
       <header className="repeater-panel-heading">
         <div>
           <h2 id={titleId} ref={heading} tabIndex={-1}>{showLogin ? `Log in to ${contact.displayName}` : contact.displayName}</h2>
-          <p className="repeater-panel-meta">{route}
-            {!showLogin && login && <span role="status"> · Login reported {login.role === 'guest-or-legacy' ? 'guest or legacy' : login.role} access</span>}
+          <p className="repeater-panel-meta"><span>{route}</span>
+            {!showLogin && login && <span role="status">Login reported {login.role === 'guest-or-legacy' ? 'guest or legacy' : login.role} access</span>}
           </p>
         </div>
-        <button type="button" className="repeater-close" onClick={() => dialog.current?.close()}>Close</button>
+        <button type="button" className="repeater-close" onClick={goBack}>Contact details</button>
       </header>
       {!showLogin && <nav className="repeater-view-nav" aria-label="Repeater management">
         {views.slice(0, admin ? views.length : 2).map((item) =>
@@ -293,7 +280,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
           the change may still arrive after a new status request.</p>}
       </div>}
       <div className="repeater-panel-body" ref={body}>
-        {open && showLogin && <div className="repeater-signin">
+        {active && open && showLogin && <div className="repeater-signin">
           {!ready && <p role="status">Connect your radio to log in.</p>}
           {noRoute && <p role="status">Fix the saved route before logging in.</p>}
           <form className="repeater-login-form" onSubmit={submit}>
@@ -394,7 +381,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
                   {entry.matches.length === 1 && !mapPosition(entry.matches[0].position) ? ' · Position unavailable' : ''}
                 </li>)}
               </ul> : <p>No entries were returned on this page.</p>}
-              {onMap && neighbors.page.entries.length > 0 && <button type="button" disabled={!mappableNeighbors.length} onClick={() => showMap({
+              {onMap && neighbors.page.entries.length > 0 && <button type="button" disabled={!mappableNeighbors.length} onClick={() => onMap({
                 title: `Reported neighbors of ${contact.displayName} (page offset ${neighbors.offset})`,
                 description: `Reply received ${new Date(neighbors.receivedAt).toLocaleString()} (browser time). Ages are at reply and may be delayed. ` +
                   `Requested order: ${neighborOrderLabels[neighbors.order]}. ` +
@@ -441,7 +428,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
             <RepeaterCli session={session} messageSync={messageSync} radioKey={radioKey} contactKey={contact.publicKey} name={contact.displayName}
               route={{ pathLength: details.pathLength, pathHex: details.pathHex }}
               ready={ready} busy={busy || pending} neighborNodes={neighborNodes} repeaterPosition={contactPosition(details)}
-              onMap={onMap && showMap} onPending={setCliPending}
+              onMap={onMap} onPending={setCliPending}
               onAccessChange={() => setClients(null)}
               onNeighborChange={() => setNeighbors(null)}
               onStatsReset={() => { setStatus(null); setStatsResetSent(true) }}
@@ -454,6 +441,5 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
         <button type="button" disabled={blocked} onClick={() => { setError(''); setEditingLogin(true) }}>Switch access</button>
         <button type="button" disabled={blocked} onClick={endAccess}>End local repeater access</button>
       </footer>}
-    </dialog>
-  </>
+  </section>
 }

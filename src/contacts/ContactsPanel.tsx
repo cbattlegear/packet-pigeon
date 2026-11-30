@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, ReactNode, Ref } from 'react'
 import { storedContact } from '../integration/contact-record.ts'
 import { mapPosition, roles } from '../map/nodes.ts'
 import type { Coordinates, NodeRole } from '../map/nodes.ts'
@@ -22,6 +22,7 @@ import { conversations, unreadReceipts } from '../chats/model.ts'
 import type { DirectStatus } from '../integration/direct-messages.ts'
 import type { RepeaterMessageSync } from './RepeaterCli.tsx'
 import { RepeaterManagement } from './RepeaterManagement.tsx'
+import { ContactPopup } from './ContactPopup.tsx'
 import './contacts.css'
 
 type ContactsProps = {
@@ -150,11 +151,9 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
     setRefresh((value) => value + 1)
   }
 
-  return (
-    <div className="contact-workspace">
-      {live ? <p>{live.name || 'Connected radio'} · {live.capabilities.maxContacts
+  const radioContext = live ? <p className="contact-meta" title={live.name || 'Connected radio'}>{live.capabilities.maxContacts
         ? `${contacts.length} of ${live.capabilities.maxContacts} contact slots` : `${contacts.length} contacts`}</p>
-        : <label className="contact-radio">Cached radio
+        : cache.keys.length > 0 && <label className="contact-radio">Cached radio
           <select value={offlineKey ?? ''} onChange={(event) => {
             const key = cache.keys.find((entry) => entry === event.currentTarget.value)
             setOfflineChoice(key ?? '')
@@ -162,17 +161,16 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
             <option value="">Select a saved radio</option>
             {cache.keys.map((key) => <option key={key} value={key}>{key}</option>)}
           </select>
-        </label>}
-      {cache.error && <div className="contact-note" role="alert">
-        <p>{cache.error}</p>
-        <button type="button" onClick={() => setRefresh((value) => value + 1)}>Retry loading contacts</button>
-      </div>}
-      {onImport && <div className="contact-actions"><button type="button" onClick={onImport}>Import link or QR code</button></div>}
-      {radioKey ? (
+        </label>
+  return (
         <ContactBrowser
           key={`${radioKey}:${contactTarget?.key === radioKey ? contactTarget.sequence : ''}`}
           initialContactKey={contactTarget?.key === radioKey ? contactTarget.contactKey : undefined}
           radioKey={radioKey}
+          radioContext={radioContext}
+          cacheError={cache.error}
+          retryCache={() => setRefresh((value) => value + 1)}
+          onImport={onImport}
           entries={entries}
           unreadByContact={unreadByContact}
           session={session}
@@ -188,14 +186,15 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
           onPathMap={onPathMap}
           additionalPathNodes={additionalPathNodes}
         />
-      ) : <p className="contact-note">{cache.keys.length
-        ? 'Select a saved radio to browse its contacts.' : 'Connect a radio to sync its contacts.'}</p>}
-    </div>
   )
 }
 
 type BrowserProps = {
-  radioKey: RadioKey
+  radioKey: RadioKey | null
+  radioContext: ReactNode
+  cacheError: string | null
+  retryCache: () => void
+  onImport?: () => void
   initialContactKey?: string
   entries: ContactEntry[]
   unreadByContact: ReadonlyMap<string, number>
@@ -213,7 +212,7 @@ type BrowserProps = {
   additionalPathNodes: readonly PathNode[]
 }
 
-function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, framed, radioBusy, active, savePreference, onMap, onShare,
+function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImport, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, framed, radioBusy, active, savePreference, onMap, onShare,
   onPathMap, additionalPathNodes }: BrowserProps) {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<NodeRole | 'all'>('all')
@@ -221,6 +220,12 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
   const [favorites, setFavorites] = useState(false)
   const [selected, setSelected] = useState(() => new Set<string>())
   const [detailKey, setDetailKey] = useState(initialContactKey ?? '')
+  const [pane, setPane] = useState<'directory' | 'details' | 'repeater'>(initialContactKey ? 'details' : 'directory')
+  const [selecting, setSelecting] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const detailsHeading = useRef<HTMLHeadingElement>(null)
+  const manageTrigger = useRef<HTMLButtonElement>(null)
+  const searchField = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [location, setLocation] = useState<Coordinates | null>(null)
@@ -228,6 +233,9 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
   const picked = entries.filter((contact) => selected.has(contact.publicKey))
   const detail = entries.find((contact) => contact.publicKey === detailKey)
   const repeater = detail?.details?.type === 2 ? detail : null
+  const managing = pane === 'repeater' && !!repeater
+  const showDetail = pane !== 'directory' && !!detail
+  const filtered = role !== 'all' || sort !== 'name' || favorites
 
   function toggle(key: string) {
     setSelected((previous) => {
@@ -240,7 +248,7 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
 
   async function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || !canWrite) return
+    if (busy || !canWrite || !radioKey) return
     const form = event.currentTarget
     const values = new FormData(form)
     const type = contactRole(Number(values.get('role')))
@@ -252,6 +260,7 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
         publicKey: String(values.get('publicKey')), name: String(values.get('name')), type,
       })
       form.reset()
+      setAdding(false)
       setStatus('Contact added to the radio.')
     } catch (error) {
       setStatus(errorMessage(error))
@@ -261,7 +270,7 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
   }
 
   async function remove(contacts: readonly ContactEntry[]) {
-    if (busy || !canWrite || contacts.length === 0) return
+    if (busy || !canWrite || !radioKey || contacts.length === 0) return
     const label = contacts.length === 1 ? contactLabel(contacts[0]) : `${contacts.length} contacts`
     if (!window.confirm(`Remove ${label} from the connected radio?`)) return
     setBusy(true)
@@ -282,12 +291,13 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
   }
 
   async function edit(change: ContactPreferenceEdit, success: string) {
-    if (busy) return
+    if (busy || !radioKey) return
     setBusy(true)
     setStatus('')
     try {
       await savePreference(radioKey, change)
       setStatus(success)
+      return true
     } catch (error) {
       setStatus(errorMessage(error))
     } finally {
@@ -315,99 +325,150 @@ function ContactBrowser({ radioKey, initialContactKey, entries, unreadByContact,
     }
   }
 
-  return (
-    <>
-      <div className="contact-filters">
-        <label>Search contacts
-          <input type="search" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-        </label>
-        <label>Role
-          <select aria-label="Contact role" value={role} onChange={(event) => {
-            const value = event.currentTarget.value
-            setRole(contactRole(Number(value)) ?? 'all')
-          }}>
-            <option value="all">All roles</option>
-            {Object.entries(roles).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-          </select>
-        </label>
-        <label>Sort by
-          <select aria-label="Sort contacts" value={sort}
-            onChange={(event) => setSort(event.currentTarget.value as ContactSort)}>
-            <option value="name">Name</option>
-            <option value="heard">Last heard</option>
-            <option value="message">Latest message</option>
-          </select>
-        </label>
-        <label className="contact-checkbox"><input type="checkbox" checked={favorites}
-          onChange={(event) => setFavorites(event.currentTarget.checked)} /> Favorites only</label>
+  function openContact(key: string) {
+    if (managing && key === detailKey) return
+    setDetailKey(key)
+    setPane('details')
+    if (window.matchMedia('(max-width: 720px)').matches) {
+      requestAnimationFrame(() => detailsHeading.current?.focus({ preventScroll: true }))
+    }
+  }
+
+  function backToDirectory() {
+    setPane('directory')
+    requestAnimationFrame(() => searchField.current?.focus({ preventScroll: true }))
+  }
+
+  return <div className="contact-workspace" data-detail={showDetail}>
+    <aside className="contact-directory" aria-label="Contact directory">
+      <header className="contact-directory-heading">
+        <h1>Contacts</h1>
+        {(canWrite || onImport) && <ContactPopup label="Add or import contacts" icon="add">
+          {canWrite && <button type="button" role="menuitem" onClick={() => {
+            setAdding(true)
+            setStatus('')
+          }}>Add contact</button>}
+          {onImport && <button type="button" role="menuitem" onClick={onImport}>Import link or QR code</button>}
+        </ContactPopup>}
+      </header>
+      {status && !showDetail && <p className="contact-feedback" role="status">{status}</p>}
+      <div className="contact-directory-controls">
+        {radioContext}
+        {cacheError && <div role="alert" className="contact-cache-error">
+          <p>{cacheError}</p>
+          <button type="button" onClick={retryCache}>Retry loading contacts</button>
+        </div>}
+        {adding && canWrite && <form className="contact-new" onSubmit={(event) => void add(event)}>
+          <label>Public key<input name="publicKey" required autoComplete="off" autoFocus /></label>
+          <label>Radio contact name<input name="name" required /></label>
+          <label>Node role
+            <select name="role" defaultValue="1">
+              {Object.entries(roles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <div className="contact-actions">
+            <button type="submit" className="repeater-primary" disabled={busy}>Add to radio</button>
+            <button type="button" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </form>}
+        {radioKey && <>
+          <input className="contact-search" ref={searchField} type="search" aria-label="Search contacts"
+            placeholder="Search contacts" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+          <div className="contact-directory-tools">
+            {selecting ? <>
+              <button type="button" className="contact-tool" onClick={() => { setSelecting(false); setSelected(new Set()) }}>Done</button>
+              <span className="contact-meta">{picked.length} selected</span>
+              <ContactPopup label="Selection actions" icon="dots">
+                <button type="button" role="menuitem" disabled={!visited.length}
+                  onClick={() => setSelected((previous) => new Set([...previous, ...visited.map((contact) => contact.publicKey)]))}>Select filtered</button>
+                <button type="button" role="menuitem" disabled={!picked.length} onClick={() => setSelected(new Set())}>Clear selection</button>
+                <button type="button" role="menuitem" disabled={!picked.length} onClick={() => exportContacts(picked)}>Export selected</button>
+                <button type="button" role="menuitem" disabled={!picked.length || busy || !canWrite}
+                  onClick={() => void remove(picked)}>Remove selected</button>
+              </ContactPopup>
+            </> : <>
+              <ContactPopup label={filtered ? 'Filters (active)' : 'Filters'} menu={false}>
+                <label>Role
+                  <select aria-label="Contact role" value={role} onChange={(event) => {
+                    setRole(contactRole(Number(event.currentTarget.value)) ?? 'all')
+                  }}>
+                    <option value="all">All roles</option>
+                    {Object.entries(roles).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                  </select>
+                </label>
+                <label>Sort by
+                  <select aria-label="Sort contacts" value={sort} onChange={(event) => setSort(event.currentTarget.value as ContactSort)}>
+                    <option value="name">Name</option>
+                    <option value="heard">Last heard</option>
+                    <option value="message">Latest message</option>
+                  </select>
+                </label>
+                <label className="contact-checkbox"><input type="checkbox" checked={favorites}
+                  onChange={(event) => setFavorites(event.currentTarget.checked)} /> Favorites only</label>
+              </ContactPopup>
+              {!!entries.length && <button type="button" className="contact-tool" onClick={() => setSelecting(true)}>Select</button>}
+            </>}
+          </div>
+        </>}
       </div>
-      <div className="contact-actions">
-        <button type="button" disabled={!visited.length} onClick={() => setSelected((previous) => (
-          new Set([...previous, ...visited.map((contact) => contact.publicKey)])
-        ))}>Select filtered</button>
-        <button type="button" disabled={!picked.length} onClick={() => setSelected(new Set())}>Clear selection</button>
-        <button type="button" disabled={!picked.length} onClick={() => exportContacts(picked)}>Export selected</button>
-        <button type="button" disabled={!picked.length || busy || !canWrite}
-          onClick={() => void remove(picked)}>Remove selected</button>
-        <p className="contact-meta">{visited.length} matching · {picked.length} selected</p>
-      </div>
-      <p className="contact-status" role="status">{status}</p>
-      <div className="contact-layout">
-        <ul className="contact-list" aria-label="Matching contacts">
-          {visited.map((contact) => (
-            <li key={contact.publicKey}>
-              <input type="checkbox" aria-label={`Select ${contactLabel(contact)}`}
-                checked={selected.has(contact.publicKey)} onChange={() => toggle(contact.publicKey)} />
-              <button type="button" aria-pressed={detailKey === contact.publicKey}
-                onClick={() => setDetailKey(contact.publicKey)}>
-                <strong>{contact.displayName}</strong>
-                <span className="contact-meta">{roleLabel(contact.details?.type)} · {advertAge(contact.details?.lastAdvertisedAt)}
-                  {contact.favorite ? ' · Favorite' : ''}</span>
-                {(unreadByContact.get(contact.publicKey.toLowerCase()) ?? 0) > 0 &&
-                  <span>{unreadByContact.get(contact.publicKey.toLowerCase())} unread</span>}
-              </button>
-            </li>
-          ))}
-        </ul>
-        {detail ? (
-          <ContactDetails contact={detail} busy={busy} canWrite={canWrite} location={location} locate={locate}
+      {visited.length > 0 ? <ul className="contact-list" aria-label="Matching contacts">
+        {visited.map((contact) => (
+          <li key={contact.publicKey} data-selecting={selecting}>
+            {selecting && <input type="checkbox" aria-label={`Select ${contactLabel(contact)}`}
+              checked={selected.has(contact.publicKey)} onChange={() => toggle(contact.publicKey)} />}
+            <button type="button" aria-pressed={selecting ? selected.has(contact.publicKey) : detailKey === contact.publicKey}
+              onClick={() => selecting ? toggle(contact.publicKey) : openContact(contact.publicKey)}>
+              <strong>{contact.displayName}</strong>
+              <span className="contact-meta">{roleLabel(contact.details?.type)}
+                {contact.details?.lastAdvertisedAt ? ` · ${advertAge(contact.details.lastAdvertisedAt)}` : ''}
+                {contact.favorite ? ' · Favorite' : ''}</span>
+              {(unreadByContact.get(contact.publicKey.toLowerCase()) ?? 0) > 0 &&
+                <span>{unreadByContact.get(contact.publicKey.toLowerCase())} unread</span>}
+            </button>
+          </li>
+        ))}
+      </ul> : <p className="contact-note">{radioKey ? (entries.length ? 'No contacts match.' : 'No saved contacts.') :
+        (radioContext ? 'Select a saved radio to browse its contacts.' : 'Connect a radio to sync its contacts.')}</p>}
+      <footer className="contact-directory-footer"><a href="#discovery">Browse discovered adverts</a></footer>
+    </aside>
+
+    <div className="contact-content">
+      {status && showDetail && <p className="contact-feedback" role="status">{status}</p>}
+      {radioKey && detail && <>
+        <div hidden={!showDetail || managing}>
+          <ContactDetails key={detail.publicKey} contact={detail} busy={busy} canWrite={canWrite} location={location} locate={locate}
             onMap={onMap} onShare={onShare} copyKey={copyKey} edit={edit} remove={() => void remove([detail])}
-            primaryAction={repeater && <RepeaterManagement
-              key={`${radioKey}:${repeater.publicKey}:${canWrite}:${repeater.details?.pathLength}:${repeater.details?.pathHex}`}
-              active={active} session={session} messageSync={messageSync} contact={repeater} radioKey={radioKey}
-              ready={canWrite} busy={busy || radioBusy} contacts={entries} onMap={onPathMap} />}
+            onBack={backToDirectory} headingRef={detailsHeading}
+            primaryAction={repeater && <button type="button" className="repeater-primary" ref={manageTrigger}
+              onClick={() => setPane('repeater')}>Manage repeater</button>}
             radioControls={<>
               {(detail.details?.type === 3 || detail.details?.type === 4) && detail.publicKey !== radioKey &&
                 <Suspense fallback={null}>
                   <RemoteNodePanel key={`node:${detail.publicKey}`} session={session} radioKey={radioKey} nodeKey={detail.publicKey}
-                    name={detail.displayName} type={detail.details.type} active={active} ready={canWrite} busy={busy || radioBusy} />
+                    name={detail.displayName} type={detail.details.type} active={active && showDetail && !managing} ready={canWrite} busy={busy || radioBusy} />
                 </Suspense>}
-              {detail.publicKey !== radioKey && <ContactTelemetry key={`telemetry:${detail.publicKey}`} active={active} session={session}
+              {detail.publicKey !== radioKey && <ContactTelemetry key={`telemetry:${detail.publicKey}`} active={active && showDetail && !managing} session={session}
                 radioKey={radioKey} contactKey={detail.publicKey} ready={canWrite} firmware={firmware} radioBusy={busy || radioBusy}
                 label={detail.details?.type === 4 ? 'Sensor telemetry' : undefined} />}
               {detail.details && <ContactRadioActions key={detail.publicKey} session={session}
                 contact={detail} contacts={entries} radioKey={radioKey} ready={canWrite} framed={framed}
                 firmware={firmware} busy={busy || radioBusy} onMap={onPathMap} additionalPathNodes={additionalPathNodes} />}
             </>} />
-        ) : <p className="contact-note">{visited.length ? 'Select a contact to see details.' : 'No contacts match.'}</p>}
-      </div>
-      {canWrite ? (
-        <details className="contact-new">
-          <summary>Add a contact</summary>
-          <form className="contact-actions" onSubmit={(event) => void add(event)}>
-            <label>Public key<input name="publicKey" required autoComplete="off" /></label>
-            <label>Radio contact name<input name="name" required /></label>
-            <label>Node role
-              <select name="role" defaultValue="1">
-                {Object.entries(roles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            <button type="submit" disabled={busy}>Add to radio</button>
-          </form>
-        </details>
-      ) : <p className="contact-meta">Connect to the selected radio to add or remove radio contacts.</p>}
-    </>
-  )
+        </div>
+        {repeater && <RepeaterManagement
+          key={`${radioKey}:${repeater.publicKey}:${canWrite}:${repeater.details?.pathLength}:${repeater.details?.pathHex}`}
+          active={active} open={managing} onBack={() => {
+            setPane('details')
+            requestAnimationFrame(() => manageTrigger.current?.focus({ preventScroll: true }))
+          }} session={session} messageSync={messageSync} contact={repeater} radioKey={radioKey}
+          ready={canWrite} busy={busy || radioBusy} contacts={entries} onMap={onPathMap} />}
+      </>}
+      {!showDetail && <div className="contact-empty" aria-label="Contact details">
+        <h2>Contact details</h2>
+        <p>Select a contact to see details.</p>
+      </div>}
+    </div>
+  </div>
 }
 
 function contactLabel(contact: ContactEntry) {
@@ -415,59 +476,85 @@ function contactLabel(contact: ContactEntry) {
 }
 
 function ContactDetails({
-  contact, busy, canWrite, location, locate, onMap, onShare, copyKey, edit, remove, primaryAction, radioControls,
+  contact, busy, canWrite, location, locate, onMap, onShare, copyKey, edit, remove, primaryAction, radioControls, onBack, headingRef,
 }: {
   contact: ContactEntry; busy: boolean; canWrite: boolean; location: Coordinates | null
   locate: () => void; onMap: ContactsProps['onMap']; copyKey: (key: string) => Promise<void>
   onShare?: ContactsProps['onShare']
-  edit: (change: ContactPreferenceEdit, success: string) => Promise<void>; remove: () => void
+  edit: (change: ContactPreferenceEdit, success: string) => Promise<boolean | undefined>; remove: () => void
+  onBack: () => void
+  headingRef: Ref<HTMLHeadingElement>
   primaryAction?: ReactNode
   radioControls: ReactNode
 }) {
   const position = contactPosition(contact.details)
   const shareLink = contactShareLink(contact.name, contact.publicKey, contact.details?.type)
   const lastHeard = contact.details?.lastAdvertisedAt
+  const [renaming, setRenaming] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const menuTrigger = useRef<HTMLButtonElement>(null)
   return (
     <section className="contact-details" aria-labelledby="contact-detail-heading">
-      <div className="contact-detail-header">
-        <h2 id="contact-detail-heading">{contact.displayName}</h2>
-        {primaryAction}
-      </div>
-      <dl>
-        <dt>Role</dt><dd>{roleLabel(contact.details?.type)}</dd>
-        <dt>Public key</dt><dd><code>{contact.publicKey}</code></dd>
-        <dt>Route</dt><dd>{contactRoute(contact.details)}</dd>
-        <dt>Last advert</dt><dd>{lastHeard ? `${dates.format(lastHeard * 1_000)} · ${advertAge(lastHeard)}` : 'Never heard'}</dd>
-        <dt>Latest message</dt><dd>{contact.latestMessage === null ? 'No saved message' : dates.format(contact.latestMessage)}</dd>
-        <dt>Position</dt><dd>{position ? `${position.lat.toFixed(5)}, ${position.lon.toFixed(5)}` : 'Unavailable'}</dd>
-        {position && location && <>
-          <dt>Distance</dt><dd>{(distanceBetween(location, position) / 1_000).toFixed(1)} km from my location</dd>
-        </>}
-      </dl>
-      <form key={`${contact.publicKey}:${contact.customName}`} className="contact-actions"
-        onSubmit={(event) => {
+      <header className="contact-detail-header" onContextMenu={(event) => {
+        if ((event.target as Element).closest('button, input') || window.getSelection()?.isCollapsed === false) return
+        event.preventDefault()
+        if (menuTrigger.current?.getAttribute('aria-expanded') === 'true') return
+        menuTrigger.current?.focus({ preventScroll: true })
+        menuTrigger.current?.click()
+      }}>
+        <button type="button" className="contact-back contact-tool" onClick={onBack}>Back to contacts</button>
+        <div className="contact-detail-title">
+          <h2 id="contact-detail-heading" tabIndex={-1} ref={headingRef}>{contact.displayName}</h2>
+          <p className="contact-meta">{roleLabel(contact.details?.type)} · {advertAge(lastHeard)}{contact.favorite && ' · Favorite'}</p>
+        </div>
+        <div className="contact-detail-actions">
+          {primaryAction}
+          <ContactPopup label="Contact actions" icon="dots" buttonRef={menuTrigger}>
+            <button type="button" role="menuitem" onClick={() => setRenaming(true)}>Edit local name</button>
+            <button type="button" role="menuitem" disabled={busy} onClick={() => void edit({
+              publicKey: contact.publicKey, favorite: !contact.favorite,
+            }, 'Favorite updated.')}>{contact.favorite ? 'Remove favorite' : 'Add favorite'}</button>
+            <button type="button" role="menuitem" onClick={() => void copyKey(contact.publicKey)}>Copy public key</button>
+            {shareLink && onShare && <button type="button" role="menuitem" onClick={() => onShare(shareLink)}>Share contact link or QR code</button>}
+            <button type="button" role="menuitem" onClick={() => exportContacts([contact])}>Export contact</button>
+            {mapPosition(position) && <>
+              <button type="button" role="menuitem" onClick={() => onMap(position, false)}>Show on map</button>
+              {contact.details?.type === 2 && <button type="button" role="menuitem" onClick={() => onMap(position, true)}>Use in terrain tools</button>}
+            </>}
+            {position && <button type="button" role="menuitem" onClick={locate}>Show distance</button>}
+            {canWrite && <button type="button" role="menuitem" className="contact-destructive" disabled={busy} onClick={remove}>Remove contact</button>}
+          </ContactPopup>
+        </div>
+      </header>
+      <div className="contact-details-body">
+        {renaming && <form className="contact-actions" onSubmit={(event) => {
           event.preventDefault()
           const customName = String(new FormData(event.currentTarget).get('customName')).trim()
           void edit({ publicKey: contact.publicKey, customName: customName || null }, 'Local name saved.')
+            .then((saved) => { if (saved) setRenaming(false) })
         }}>
-        <label>Local name<input name="customName" defaultValue={contact.customName ?? ''} maxLength={120} /></label>
-        <button type="submit" disabled={busy}>Save name</button>
-      </form>
-      <div className="contact-actions">
-        <button type="button" disabled={busy} onClick={() => void edit({
-          publicKey: contact.publicKey, favorite: !contact.favorite,
-        }, 'Favorite updated.')}>{contact.favorite ? 'Remove favorite' : 'Add favorite'}</button>
-        <button type="button" onClick={() => void copyKey(contact.publicKey)}>Copy public key</button>
-        <button type="button" onClick={() => exportContacts([contact])}>Export contact</button>
-        {shareLink && onShare && <button type="button" onClick={() => onShare(shareLink)}>Share contact link or QR code</button>}
-        {position && <button type="button" onClick={locate}>Show distance</button>}
-        {mapPosition(position) && <>
-          <button type="button" onClick={() => onMap(position, false)}>Show on map</button>
-          {contact.details?.type === 2 && <button type="button" onClick={() => onMap(position, true)}>Use in terrain tools</button>}
-        </>}
-        <button type="button" disabled={busy || !canWrite} onClick={remove}>Remove contact</button>
+          <label>Local name<input name="customName" defaultValue={contact.customName ?? ''} maxLength={120} autoFocus /></label>
+          <button type="submit" disabled={busy}>Save name</button>
+          <button type="button" onClick={() => setRenaming(false)}>Cancel</button>
+        </form>}
+        <dl>
+          <dt>Route</dt><dd>{contactRoute(contact.details)}</dd>
+          {contact.latestMessage !== null && <><dt>Latest message</dt><dd>{dates.format(contact.latestMessage)}</dd></>}
+          {position && location && <><dt>Distance</dt><dd>{(distanceBetween(location, position) / 1_000).toFixed(1)} km from my location</dd></>}
+        </dl>
+        <details className="contact-disclosure">
+          <summary>Contact information</summary>
+          <dl>
+            <dt>Public key</dt><dd><code>{contact.publicKey}</code></dd>
+            <dt>Last advert</dt><dd>{lastHeard ? dates.format(lastHeard * 1_000) : 'Never heard'}</dd>
+            <dt>Position</dt><dd>{position ? `${position.lat.toFixed(5)}, ${position.lon.toFixed(5)}` : 'Unavailable'}</dd>
+          </dl>
+        </details>
+        <details className="contact-disclosure" onToggle={(event) => setToolsOpen(event.currentTarget.open)}>
+          <summary>Radio tools</summary>
+          {toolsOpen && radioControls}
+        </details>
       </div>
-      {radioControls}
     </section>
   )
 }

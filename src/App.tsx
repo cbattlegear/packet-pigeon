@@ -331,7 +331,7 @@ function App() {
   if (retention.checking) return <div role="status">Applying channel retention…</div>
 
   return (
-    <div className={`app-shell${chatView ? ' app-shell--chats' : ''}`}>
+    <div className={`app-shell${chatView ? ' app-shell--chats' : activeSection === 'Contacts' ? ' app-shell--contacts' : ''}`}>
       <a
         className="skip-link"
         href="#main-content"
@@ -485,22 +485,19 @@ function App() {
           </div>
         )}
         {hasOpenedContacts && (
-          <div hidden={activeSection !== 'Contacts'}>
-            <div className="section-pane">
-              <div className="pane-heading"><h1>Contacts</h1><a href="#discovery">Browse discovered adverts</a></div>
-              <ContactsPanel snapshot={snapshot} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
-                active={activeSection === 'Contacts'} messageStatus={directStatus}
-                radioNavigation={radioNavigation?.section === 'Contacts' ? radioNavigation : null} onRadioNavigationHandled={clearRadioNavigation}
-                messageSyncing={messageStatus.syncing} messageSending={directStatus.activeId !== null}
-                onImport={() => setShareDialog({ kind: 'import' })}
-                onShare={(link) => setShareDialog({ kind: 'export', link })}
-                mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
-                discoveredHops={discovery.data ? discoveredHops : undefined} discoveredRadio={discovery.key}
-                onMap={(position, terrain) => {
-                  setContactFocus({ position, terrain })
-                  window.location.hash = terrain ? 'tools' : 'map'
-                }} />
-            </div>
+          <div className="contacts-slot" hidden={activeSection !== 'Contacts'}>
+            <ContactsPanel snapshot={snapshot} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
+              active={activeSection === 'Contacts'} messageStatus={directStatus}
+              radioNavigation={radioNavigation?.section === 'Contacts' ? radioNavigation : null} onRadioNavigationHandled={clearRadioNavigation}
+              messageSyncing={messageStatus.syncing} messageSending={directStatus.activeId !== null}
+              onImport={() => setShareDialog({ kind: 'import' })}
+              onShare={(link) => setShareDialog({ kind: 'export', link })}
+              mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
+              discoveredHops={discovery.data ? discoveredHops : undefined} discoveredRadio={discovery.key}
+              onMap={(position, terrain) => {
+                setContactFocus({ position, terrain })
+                window.location.hash = terrain ? 'tools' : 'map'
+              }} />
           </div>
         )}
         {hasOpenedDiscovery && (

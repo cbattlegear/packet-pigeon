@@ -282,16 +282,19 @@ to be ignored. These workflows were exercised with simulated radios.
 ## Contacts
 
 Open **Contacts** after radio sync, or select the full key of a saved radio to
-browse its contacts offline. Search by either name or public key, filter by
-role or favorite, and sort by name, last advert, or latest saved direct message.
+browse its contacts offline. Search by name or public key in the directory.
+Use **Filters** to narrow by role or favorite or to change the sort order.
 Local names and favorites stay with the selected radio's browser cache.
 
 A connected radio that has finished syncing can add contacts and remove
 individual or selected contacts after confirmation. The app reports rejected
-changes and how many removals succeeded if a batch stops early. Use **Export
-selected** for a JSON copy or **Copy public key** from a contact's details.
+changes and how many removals succeeded if a batch stops early. Choose
+**Select** to enter selection mode, then open **Selection actions** to export
+or remove the selected contacts. Use the three-dot **Contact actions** menu,
+or right-click the contact heading, to copy a key, share, or edit its local name.
 Exports include public keys and any advertised positions.
 
+Expand **Radio tools** for permissions, telemetry, saved routes, and ping.
 Open **Saved route and repeater hops** to inspect each known hash match.
 See [Repeater management](repeater-management.md) for sign-in, status, and
 administration.
