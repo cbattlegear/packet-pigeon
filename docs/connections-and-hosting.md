@@ -15,8 +15,8 @@ does **not** ask for or reopen a previously authorized USB port:
 during refresh restoration: some USB-serial devices treat DTR/RTS transitions
 from `SerialPort.open()`/close as a hardware reset. Web Serial offers no
 pre-open signal configuration, so silently reopening an enumerated port cannot
-guarantee that the radio will not reboot. The shell keeps the saved radio
-descriptor and asks the user to choose **Connect USB** instead. The explicit
+guarantee that the radio will not reboot. The shell stays disconnected and
+keeps **Connect USB** available for the next explicit connection. The explicit
 chooser and port open happen under user control; command 22 is then sent only
 after `open()` resolves and the serial streams are available. That handshake
 command is a read-only device capability query and contains no reboot or

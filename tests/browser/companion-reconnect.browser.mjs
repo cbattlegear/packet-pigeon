@@ -12,8 +12,13 @@ test('USB refresh requires an explicit reopen without sending a handshake first'
   t.after(() => browser.close())
   const context = await browser.newContext()
   await context.addInitScript(() => {
-    const fixture = { choices: 0, scans: 0, opens: 0, resets: 0, commands: [] }
+    const fixture = { restorationReads: 0, choices: 0, scans: 0, opens: 0, resets: 0, commands: [] }
     window.connectionFixture = fixture
+    const storageGetItem = Storage.prototype.getItem
+    Storage.prototype.getItem = function (key) {
+      if (key === 'packet-pigeon:companion-connection') fixture.restorationReads++
+      return storageGetItem.call(this, key)
+    }
     let incoming
     const encoder = new TextEncoder()
     const emit = (bytes) => incoming.enqueue(Uint8Array.of(0x3e, bytes.length, 0, ...bytes))
@@ -66,13 +71,16 @@ test('USB refresh requires an explicit reopen without sending a handshake first'
   assert(await page.evaluate(() => localStorage.getItem('packet-pigeon:companion-connection')))
 
   await page.reload()
-  await page.getByText(/reopening a serial port may reset the radio/).waitFor()
+  await page.waitForFunction(() => window.connectionFixture.restorationReads >= 1)
+  await page.getByText('Connect radio', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('alert').count(), 0)
   assert.equal(await page.evaluate(() => window.connectionFixture.choices), 0)
   assert.equal(await page.evaluate(() => window.connectionFixture.scans), 0)
   assert.equal(await page.evaluate(() => window.connectionFixture.opens), 0)
   assert.equal(await page.evaluate(() => window.connectionFixture.resets), 0)
   assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands), [])
   await openWorkspaceMenu(page, 'Radio connection')
+  await page.getByRole('button', { name: 'Connect USB' }).waitFor()
   await page.getByRole('button', { name: 'Connect USB' }).click()
 
   await page.getByText('Browser Refresh Fixture · USB', { exact: true }).waitFor()
