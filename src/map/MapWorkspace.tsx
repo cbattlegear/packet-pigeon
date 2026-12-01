@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { MapCanvas } from './MapCanvas.tsx'
+import type { TileProblem } from './MapCanvas.tsx'
 import { TerrainTools } from './TerrainTools.tsx'
 import type { CoordinateText } from './TerrainTools.tsx'
 import {
@@ -68,7 +69,8 @@ export default function MapWorkspace({
   const [locationMessage, setLocationMessage] = useState('')
   const [fileMessage, setFileMessage] = useState('')
   const [loadingFile, setLoadingFile] = useState(false)
-  const [tileError, setTileError] = useState(false)
+  const [tileProblem, setTileProblem] = useState<TileProblem>(null)
+  const [tileRetry, setTileRetry] = useState(0)
   const [focus, setFocus] = useState<Coordinates | readonly Coordinates[] | null>(null)
   const [picking, setPicking] = useState<PointToPick | 'share' | null>(null)
   const [start, setStart] = useState(emptyCoordinate)
@@ -113,7 +115,6 @@ export default function MapWorkspace({
   const positions = useMemo(() => filtered.flatMap(({ position }) => mapPosition(position) ? [position] : []), [filtered])
   const pageSize = 30
   const page = Math.min(resultPage, Math.max(0, Math.ceil(filtered.length / pageSize) - 1))
-  const reportTileError = useCallback(() => setTileError(true), [])
 
   const chooseNode = useCallback((node: MapNode) => {
     setSelection(node.publicKey)
@@ -247,9 +248,12 @@ export default function MapWorkspace({
           setLocationMessage('')
         }}>Clear my location</button>}
         </div></details>
+        {tileProblem && <div className="map-tile-status">
+          <span role="status">{tileProblem === 'partial' ? 'Some map tiles didn’t load.' : 'Map tiles couldn’t load.'}</span>
+          <button type="button" onClick={() => setTileRetry((value) => value + 1)}>Retry map tiles</button>
+        </div>}
       </div>
       {source === 'discovery' && <p className="map-help"><a href="#discovery">Browse discovery history and radio paths</a></p>}
-      {tileError && <p role="status" className="map-notice">Map tiles could not load. Node and terrain layers are still available.</p>}
       {locationMessage && <p role="status" className="map-help">{locationMessage}</p>}
       <div className="map-layout">
         <div className="map-canvas-panel" ref={mapPanel}>
@@ -268,7 +272,8 @@ export default function MapWorkspace({
             displayPath={routeLayer}
             onSelect={chooseNode}
             onPick={pickFromMap}
-            onTileError={reportTileError}
+            tileRetry={tileRetry}
+            onTileProblem={setTileProblem}
           />
         </div>
         <div className="map-panel">
