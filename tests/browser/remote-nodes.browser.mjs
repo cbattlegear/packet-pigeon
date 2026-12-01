@@ -289,8 +289,24 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await command.fill('ver | grep -i firmware')
   await command.press('Enter')
   await output.getByText(/Accepted by radio/).waitFor()
-  await roomDetails.getByRole('button', { name: 'Sync messages for replies' }).click()
+  const roomCli = roomDetails.getByRole('region', { name: 'CLI', exact: true })
+  const failedSync = roomCli.getByRole('alert')
+  const beforeFailedSync = await page.evaluate(() => window.nodeCommands.length)
+  await page.evaluate(() => {
+    const original = indexedDB.open
+    indexedDB.open = function (name, ...args) {
+      if (name === 'packet-pigeon') throw new DOMException('Cache unavailable for this sync', 'SecurityError')
+      return original.call(this, name, ...args)
+    }
+    window.restoreRoomSyncStorage = () => { delete indexedDB.open }
+  })
+  await roomCli.getByRole('button', { name: 'Sync messages for replies' }).click()
+  await failedSync.filter({ hasText: /Could not sync replies.*Could not open the radio cache/ }).waitFor()
+  assert.equal(await page.evaluate(() => window.nodeCommands.length), beforeFailedSync)
+  await page.evaluate(() => window.restoreRoomSyncStorage())
+  await roomCli.getByRole('button', { name: 'Retry syncing replies' }).click()
   await output.getByText('firmware 1.17', { exact: true }).waitFor()
+  await failedSync.waitFor({ state: 'detached' })
   assert.equal(await output.getByText(/wrong node|board room fixture/).count(), 0)
 
   await contacts.getByRole('button', { name: /Creek sensor/ }).click()

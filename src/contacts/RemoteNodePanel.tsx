@@ -216,7 +216,9 @@ function RoomTerminal({ target, session, messageSync, action, active, disabled }
 }) {
   const { radioKey, nodeKey, name } = target
   const { history, now, record } = useNodeCliReplies(messageSync, radioKey, nodeKey)
+  const [syncRequested, setSyncRequested] = useState(false)
   const sync = useSyncExternalStore(messageSync.subscribe, messageSync.getSnapshot)
+  const syncError = syncRequested ? sync.error : null
   const blocked = disabled || sync.syncing
 
   function run(command: string, invocation: TerminalInvocation) {
@@ -244,8 +246,12 @@ function RoomTerminal({ target, session, messageSync, action, active, disabled }
   return <section className="repeater-terminal-view room-terminal" aria-label="CLI" hidden={!active}>
     <div className="repeater-section-heading">
       <h3>CLI</h3>
-      <button type="button" disabled={blocked} onClick={() => void messageSync.sync()}>Sync messages for replies</button>
+      <button type="button" disabled={blocked} onClick={() => {
+        setSyncRequested(true)
+        void messageSync.sync()
+      }}>{syncError ? 'Retry syncing replies' : 'Sync messages for replies'}</button>
     </div>
+    {syncError && <p role="alert" className="room-cli-sync-error">Could not sync replies. {syncError}</p>}
     <NodeTerminal active={active && target.active} name={name} commands={roomCliCommands} history={history} now={now}
       ready={!blocked} pending={action.waiting} onCommand={run} />
   </section>
