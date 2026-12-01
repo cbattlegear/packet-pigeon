@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import {
   circleMarker, control, divIcon, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer,
 } from 'leaflet'
-import type { LatLngExpression, LeafletMouseEvent, Map as LeafletMap } from 'leaflet'
+import type { LatLngExpression, LeafletMouseEvent, Map as LeafletMap, TileEvent, TileLayer } from 'leaflet'
 import { mapPosition, mercatorLatitude } from './nodes.ts'
 import type { Coordinates, MapNode } from './nodes.ts'
 import { coverageSamples } from './terrain.ts'
@@ -13,6 +13,8 @@ import {
   consumeWheelZoom, mapMaxZoom, mapMinZoom, normalizedWheelDelta, pointerAnchoredCenter, shouldHandleMapWheel,
 } from './wheel-zoom.ts'
 import 'leaflet/dist/leaflet.css'
+
+export type TileProblem = 'partial' | 'unavailable' | null
 
 type MapCanvasProps = {
   nodes: readonly MapNode[]
@@ -25,16 +27,18 @@ type MapCanvasProps = {
   displayPath: MapPath | null
   onSelect: (node: MapNode) => void
   onPick: (point: Coordinates) => void
-  onTileError: () => void
+  tileRetry: number
+  onTileProblem: (problem: TileProblem) => void
 }
 
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
 
 export function MapCanvas({
-  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, onSelect, onPick, onTileError,
+  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, onSelect, onPick, tileRetry, onTileProblem,
 }: MapCanvasProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
+  const tileLayerRef = useRef<TileLayer | null>(null)
 
   useEffect(() => {
     if (!container.current) return
@@ -88,16 +92,6 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
-    const tiles = tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-      noWrap: true, maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin',
-    }).on('tileerror', onTileError).addTo(map)
-    return () => { tiles.remove() }
-  }, [onTileError])
-
-  useEffect(() => {
-    const map = mapRef.current
     if (!map || !focus) return
     if ('lat' in focus) {
       if (mapPosition(focus)) map.setView(point(focus), Math.max(map.getZoom(), 11), { animate: false })
@@ -109,6 +103,67 @@ export function MapCanvas({
       }
     }
   }, [focus])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const tiles = tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+      noWrap: true, maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin',
+    })
+    const results = new Map<HTMLElement, { coords: TileEvent['coords']; state: 'pending' | 'loaded' | 'failed' }>()
+    const size = tiles.getTileSize()
+    let frame: number | undefined
+    const report = () => {
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        const zoom = map.getZoom()
+        const { min, max } = map.getPixelBounds()
+        if (!min || !max) return
+        let loaded = false
+        let failed = false
+        for (const { coords, state } of results.values()) {
+          const left = coords.x * size.x
+          const top = coords.y * size.y
+          // Leaflet retains tiles outside the current viewport when panning or zooming.
+          if (coords.z !== zoom || left >= max.x || top >= max.y || left + size.x <= min.x || top + size.y <= min.y) continue
+          if (state === 'pending') {
+            onTileProblem(null)
+            return
+          }
+          if (state === 'loaded') loaded = true
+          else failed = true
+        }
+        onTileProblem(failed ? loaded ? 'partial' : 'unavailable' : null)
+      })
+    }
+    function track(state: 'pending' | 'loaded' | 'failed') {
+      return ({ tile, coords }: TileEvent) => {
+        results.set(tile, { coords, state })
+        report()
+      }
+    }
+    function forget({ tile }: TileEvent) {
+      results.delete(tile)
+      report()
+    }
+    tiles.on('tileloadstart', track('pending')).on('tileload', track('loaded')).on('tileerror', track('failed'))
+      .on('tileunload', forget).on('tileabort', forget)
+    map.on('moveend resize', report)
+    tiles.addTo(map)
+    tileLayerRef.current = tiles
+    return () => {
+      map.off('moveend resize', report)
+      tiles.remove()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      tileLayerRef.current = null
+    }
+  }, [onTileProblem])
+
+  useEffect(() => {
+    if (tileRetry) tileLayerRef.current?.redraw()
+  }, [tileRetry])
 
   useEffect(() => {
     const map = mapRef.current

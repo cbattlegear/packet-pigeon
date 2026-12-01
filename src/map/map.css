@@ -59,6 +59,15 @@
 }
 
 .map-toolbar > button { font-weight: 650; }
+.map-tile-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
 .map-tool-menu { position: relative; z-index: 2; }
 .map-tool-menu summary {
   display: block;
