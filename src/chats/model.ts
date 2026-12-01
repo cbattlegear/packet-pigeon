@@ -1,4 +1,4 @@
-import type { RadioData, StoredContact, StoredMessage } from '../storage/index.ts'
+import type { RadioData, StoredContact, StoredDiscovery, StoredMessage } from '../storage/index.ts'
 import { isBlockedChannelMessage } from '../channels/senders.ts'
 import type { CapturedChannelObservation } from '../integration/channel-observations.ts'
 
@@ -18,9 +18,30 @@ export function conversations(data: RadioData, inMemoryDraftIds: readonly string
     const prefix = contact.publicKey.slice(0, 12).toLowerCase()
     prefixes.set(prefix, [...(prefixes.get(prefix) ?? []), contact])
   }
-  const names = new Map((data.contactPreferences ?? []).map((entry) => [entry.publicKey, entry.customName]))
+  const discoveries = new Map((data.discoveries ?? []).map((entry) => [entry.publicKey.toLowerCase(), entry]))
+  const discoveryPrefixes = new Map<string, StoredDiscovery[]>()
+  for (const entry of data.discoveries ?? []) {
+    const prefix = entry.publicKey.slice(0, 12).toLowerCase()
+    discoveryPrefixes.set(prefix, [...(discoveryPrefixes.get(prefix) ?? []), entry])
+  }
+  const names = new Map((data.contactPreferences ?? []).map((entry) => [entry.publicKey.toLowerCase(), entry.customName]))
   const byId = new Map<string, Conversation>()
   const blockedSenders = new Set(data.blockedChannelSenders ?? [])
+
+  function isRepeaterDirect(rawKey: string, cliReceipt = false) {
+    const key = rawKey.toLowerCase()
+    const contact = contacts.get(key)
+    if (contact) return contact.details?.type === 2
+    if (key.length === 12) {
+      const matches = prefixes.get(key) ?? []
+      if (matches.length > 0) return matches.every((entry) => entry.details?.type === 2)
+      if (!cliReceipt) return false
+      const discovered = discoveryPrefixes.get(key) ?? []
+      return discovered.length > 0 && discovered.every((entry) => entry.type === 2)
+    }
+    if (key.length === 64) return discoveries.get(key)?.type === 2
+    return false
+  }
 
   function direct(id: string) {
     const key = id.slice('direct:'.length).toLowerCase()
@@ -58,12 +79,20 @@ export function conversations(data: RadioData, inMemoryDraftIds: readonly string
     if ([1, 3, 4].includes(contact.details?.type ?? 0)) add(`direct:${contact.publicKey.toLowerCase()}`)
   }
   for (const channel of data.channels) add(`channel:${channel.index}`)
-  for (const draft of data.drafts) add(draft.conversationId)
-  for (const id of inMemoryDraftIds) add(id)
+  for (const draft of data.drafts) {
+    if (draft.conversationId.startsWith('direct:') && isRepeaterDirect(draft.conversationId.slice('direct:'.length))) continue
+    add(draft.conversationId)
+  }
+  for (const id of inMemoryDraftIds) {
+    if (id.startsWith('direct:') && isRepeaterDirect(id.slice('direct:'.length))) continue
+    add(id)
+  }
   for (const message of data.messages) {
     let id = message.outgoing ? `direct:${message.outgoing.recipient}` : message.conversationId
     if (id.startsWith('direct:')) {
       const key = id.slice('direct:'.length).toLowerCase()
+      const cliReceipt = message.receipt?.kind === 'direct-text' && message.receipt.textType === 1
+      if (isRepeaterDirect(key, cliReceipt)) continue
       const matches = prefixes.get(key.slice(0, 12)) ?? []
       if (key.length === 12 && matches.length === 1) id = `direct:${matches[0].publicKey.toLowerCase()}`
       else id = `direct:${key}`

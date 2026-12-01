@@ -10,17 +10,35 @@ const second = { publicKey: key('b1'.repeat(6), 'b'), name: 'Companion',
   details: { type: 1, lastAdvertisedAt: 100, pathLength: 0xff, pathHex: '' } }
 const third = { publicKey: key(prefix, 'c'), name: 'Ridge 10',
   details: { type: 2, lastAdvertisedAt: 0, pathLength: 0, pathHex: '' } }
+const room = { publicKey: key(prefix, 'd'), name: 'Study Room',
+  details: { type: 3, lastAdvertisedAt: 50, pathLength: 0xff, pathHex: '' } }
+const roofRepeater = { publicKey: key('c1'.repeat(6), 'e'), name: '⚔️ BTG Roof',
+  details: { type: 2, lastAdvertisedAt: 300, pathLength: 0, pathHex: '' } }
+const sharedPrefix = 'd1'.repeat(6)
+const sharedCompanion = { publicKey: key(sharedPrefix, '1'), name: 'Shared Companion',
+  details: { type: 1, lastAdvertisedAt: 0, pathLength: 0xff, pathHex: '' } }
+const sharedRepeater = { publicKey: key(sharedPrefix, '2'), name: 'Shared Repeater',
+  details: { type: 2, lastAdvertisedAt: 0, pathLength: 0, pathHex: '' } }
 
-test('joins exact or unique saved message identifiers and omits ambiguous public-key prefixes', () => {
-  const entries = contactEntries([first, second, third], [], [
-    { conversationId: `direct:${prefix}`, timestamp: 700 },
-    { conversationId: `direct:${second.publicKey.slice(0, 12)}`, timestamp: 400 },
-    { conversationId: `direct:${first.publicKey}`, timestamp: 500 },
-    { conversationId: 'channel:0', timestamp: 1_000 },
-  ])
-  assert.deepEqual(entries.map(({ latestMessage }) => latestMessage), [500, 400, null])
+test('joins exact or unique saved message identifiers, omits ambiguous prefixes, and excludes repeaters', () => {
+  const entries = contactEntries(
+    [first, second, third, room, roofRepeater, sharedCompanion, sharedRepeater],
+    [],
+    [
+      { conversationId: `direct:${prefix}`, timestamp: 700 },
+      { conversationId: `direct:${second.publicKey.slice(0, 12)}`, timestamp: 400 },
+      { conversationId: `direct:${room.publicKey}`, timestamp: 500 },
+      { conversationId: `direct:${first.publicKey}`, timestamp: 900 },
+      { conversationId: `direct:${roofRepeater.publicKey.slice(0, 12)}`, timestamp: 850,
+        text: 'NM|Elecrow ThinkNode M6', receipt: { kind: 'direct-text', textType: 1 } },
+      { conversationId: `direct:${sharedPrefix}`, timestamp: 800,
+        text: 'NM|Shared Relay', receipt: { kind: 'direct-text', textType: 1 } },
+      { conversationId: 'channel:0', timestamp: 1_000 },
+    ],
+  )
+  assert.deepEqual(entries.map(({ latestMessage }) => latestMessage), [null, 400, null, 500, null, null, null])
   assert.deepEqual(visibleContacts(entries, { search: '', favorites: false, role: 'all', sort: 'message' })
-    .map(({ publicKey }) => publicKey), [first.publicKey, second.publicKey, third.publicKey])
+    .slice(0, 2).map(({ publicKey }) => publicKey), [room.publicKey, second.publicKey])
 })
 
 test('filters role and favorites, searches both names, and displays decoded routes', () => {

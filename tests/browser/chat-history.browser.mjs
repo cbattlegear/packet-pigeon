@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
+import { openWorkspaceMenu } from './workspace-menu.mjs'
 
 let server
 let browser
@@ -659,3 +660,147 @@ test('a failed cached chat load offers retry instead of an indefinite loading st
   assert.equal(await page.getByRole('heading', { name: 'Could not load cached chats' }).count(), 0)
   assert.equal(await page.getByText('Chats cache: Could not read the cached radio data.').count(), 0)
 })
+
+test('repeater CLI replies stay out of Chats and Contacts recent-message order while saving receipts and room replies', async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1200, height: 800 } })
+  t.after(() => context.close())
+  const page = await context.newPage()
+  page.setDefaultTimeout(8000)
+  const radio = 'ef'.repeat(32)
+  const alpha = '11'.repeat(32)
+  const repeater = '22'.repeat(32)
+  const room = '33'.repeat(32)
+  const unsavedRepeater = '44'.repeat(32)
+  await page.addInitScript(() => {
+    const encoder = new TextEncoder()
+    const localKey = new Uint8Array(32).fill(0xef)
+    const alphaKey = new Uint8Array(32).fill(0x11)
+    const repeaterKey = new Uint8Array(32).fill(0x22)
+    const roomKey = new Uint8Array(32).fill(0x33)
+    function contact(key, role, name) {
+      const row = new Uint8Array(148)
+      row.set([3, ...key, role, 0, 0xff])
+      row.set(encoder.encode(name), 100)
+      return row
+    }
+    function cliFrame(key, seconds, text) {
+      return [16, 16, 0, 0, ...key.subarray(0, 6), 0, 1,
+        seconds & 0xff, (seconds >> 8) & 0xff, (seconds >> 16) & 0xff, (seconds >>> 24) & 0xff,
+        ...encoder.encode(text)]
+    }
+    const queued = [
+      cliFrame(repeaterKey, Math.floor(Date.UTC(2025, 2, 10) / 1000), 'NM|Elecrow ThinkNode M6'),
+      cliFrame(roomKey, Math.floor(Date.UTC(2025, 1, 10) / 1000), '> allow.read.only off'),
+    ]
+    let controller
+    const reply = (payload) => controller.enqueue(Uint8Array.of(0x3e, payload.length, 0, ...payload))
+    Object.defineProperty(navigator, 'serial', {
+      value: {
+        async requestPort() {
+          return Object.assign(new EventTarget(), {
+            readable: new ReadableStream({ start(value) { controller = value } }),
+            writable: new WritableStream({
+              async write(packet) {
+                const [code] = packet.subarray(3)
+                if (code === 22) return reply([13, 14, 20, 0, ...new Uint8Array(78)])
+                if (code === 1) return reply([5, 1, 7, 20, ...localKey, ...new Uint8Array(22), ...encoder.encode('Roof test radio')])
+                if (code === 4) {
+                  reply([2, 3, 0, 0, 0])
+                  reply(contact(alphaKey, 1, 'Alpha'))
+                  reply(contact(repeaterKey, 2, '⚔️ BTG Roof'))
+                  reply(contact(roomKey, 3, 'Study room'))
+                  reply([4, 0, 0, 0, 0])
+                  reply([0x83])
+                  return
+                }
+                if (code === 31) return reply([5, 0])
+                if (code === 10) return reply(queued.shift() ?? [10])
+              },
+            }),
+            async open() {},
+            async close() {},
+          })
+        },
+      },
+    })
+  })
+  await page.goto(`${url}#chats`)
+  await page.evaluate(async ({ radio, alpha, repeater, room, unsavedRepeater }) => {
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    const storage = await openRadioStorage()
+    const details = (type) => ({ type, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0,
+      latitude: 0, longitude: 0, lastModifiedAt: 0 })
+    try {
+      await storage.update(radioKeyFromPublicKey(radio), {
+        contacts: [
+          { publicKey: alpha, name: 'Alpha', details: details(1) },
+          { publicKey: repeater, name: '⚔️ BTG Roof', details: details(2) },
+          { publicKey: room, name: 'Study room', details: details(3) },
+        ],
+        discovery: { upsert: [{ publicKey: unsavedRepeater, heardAt: Date.UTC(2025, 1, 1), type: 2 }] },
+        preferences: { selectedConversationId: `direct:${repeater}` },
+        messages: [
+          { id: 'alpha-msg', conversationId: `direct:${alpha}`, sender: alpha.slice(0, 12),
+            timestamp: Date.UTC(2025, 0, 1), text: 'Hello from Alpha',
+            receipt: { kind: 'direct-text', receiptId: 'alpha-msg', senderKeyPrefix: alpha.slice(0, 12),
+              signatureHex: null, textType: 0, senderTimestamp: 100, text: 'Hello from Alpha', pathLength: 255, snrDb: null } },
+          { id: 'cached-repeater-cli', conversationId: `direct:${repeater}`, sender: repeater.slice(0, 12),
+            timestamp: Date.UTC(2025, 1, 2), text: 'VR|1.6.0',
+            receipt: { kind: 'direct-text', receiptId: 'cached-repeater-cli', senderKeyPrefix: repeater.slice(0, 12),
+              signatureHex: null, textType: 1, senderTimestamp: 150, text: 'VR|1.6.0', pathLength: 0, snrDb: null } },
+          { id: 'unsaved-repeater-cli', conversationId: `direct:${unsavedRepeater.slice(0, 12)}`, sender: unsavedRepeater.slice(0, 12),
+            timestamp: Date.UTC(2025, 1, 3), text: 'NM|Removed Repeater',
+            receipt: { kind: 'direct-text', receiptId: 'unsaved-repeater-cli', senderKeyPrefix: unsavedRepeater.slice(0, 12),
+              signatureHex: null, textType: 1, senderTimestamp: 160, text: 'NM|Removed Repeater', pathLength: 0, snrDb: null } },
+        ],
+      })
+    } finally { storage.close() }
+  }, { radio, alpha, repeater, room, unsavedRepeater })
+  await page.reload()
+  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await page.getByRole('region', { name: 'Conversation with Alpha' }).waitFor()
+  const nav = page.getByRole('navigation', { name: 'Conversations', exact: true })
+  assert.equal(await nav.getByRole('button', { name: /BTG Roof/ }).count(), 0)
+  assert.equal(await nav.getByText(/VR\|1\.6\.0|Removed Repeater/).count(), 0)
+  await nav.getByRole('button', { name: /Alpha/ }).click()
+
+  await openWorkspaceMenu(page, 'Radio connection')
+  await page.getByRole('button', { name: 'Connect USB' }).click()
+  await page.getByRole('banner').getByText('Connected', { exact: true }).waitFor()
+  await page.waitForFunction(async (radio) => {
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    const storage = await openRadioStorage()
+    try {
+      const data = await storage.read(radioKeyFromPublicKey(radio))
+      return data.messages.some((message) => message.text === 'NM|Elecrow ThinkNode M6')
+    } finally { storage.close() }
+  }, radio)
+
+  await nav.getByRole('button', { name: /Study room.*1 unread/ }).waitFor()
+  assert.equal(await nav.getByRole('button', { name: /BTG Roof/ }).count(), 0)
+  assert.equal(await page.getByLabel('New chat').locator('option', { hasText: /BTG Roof/ }).count(), 0)
+  await page.getByRole('button', { name: 'Unread only' }).click()
+  assert.equal(await nav.getByRole('button', { name: /BTG Roof/ }).count(), 0)
+  assert.equal(await nav.getByRole('button', { name: /Study room/ }).count(), 1)
+  await page.getByRole('button', { name: 'Unread only' }).click()
+
+  await nav.getByRole('button', { name: /Study room/ }).click()
+  const roomPane = page.getByRole('region', { name: 'Conversation with Study room' })
+  await roomPane.getByText('> allow.read.only off', { exact: true }).waitFor()
+  await roomPane.getByText('Study room · Management reply').waitFor()
+
+  await page.getByText('Search all chats', { exact: true }).click()
+  const allChats = page.getByRole('searchbox', { name: 'Cached message text' })
+  await allChats.fill('ThinkNode')
+  await page.getByText('No matching messages.').waitFor()
+
+  await page.getByRole('link', { name: 'Contacts' }).click()
+  await page.getByText('Filters', { exact: true }).click()
+  await page.getByLabel('Sort contacts').selectOption('message')
+  await page.keyboard.press('Escape')
+  const contactButtons = await page.getByRole('list', { name: 'Matching contacts' }).locator('button strong').allTextContents()
+  assert.deepEqual(contactButtons, ['Study room', 'Alpha', '⚔️ BTG Roof'])
+  await page.getByRole('list', { name: 'Matching contacts' }).getByRole('button', { name: /BTG Roof/ }).click()
+  assert.equal(await page.locator('.contact-details-body dt', { hasText: 'Latest message' }).count(), 0)
+})
+
