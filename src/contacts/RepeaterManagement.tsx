@@ -36,7 +36,7 @@ const neighborOrderLabels: Record<RepeaterNeighborOrder, string> = {
   weakest: 'Lowest reported SNR first',
 }
 
-const views = ['Overview', 'Neighbors', 'Access', 'Admin tools'] as const
+const views = ['Overview', 'Neighbors', 'Access', 'Admin tools', 'CLI'] as const
 type View = (typeof views)[number]
 
 export function RepeaterManagement({ session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
@@ -424,8 +424,9 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
                 Request tags can repeat after a radio restart.</p>
             </details>
           </section>}
-          {admin && <section className="repeater-view" aria-label="Admin tools" hidden={view !== 'Admin tools'}>
+          {admin && <div className="repeater-view" hidden={view !== 'Admin tools' && view !== 'CLI'}>
             <RepeaterCli session={session} messageSync={messageSync} radioKey={radioKey} contactKey={contact.publicKey} name={contact.displayName}
+              view={open && active && (view === 'Admin tools' || view === 'CLI') ? view : null}
               route={{ pathLength: details.pathLength, pathHex: details.pathHex }}
               ready={ready} busy={busy || pending} neighborNodes={neighborNodes} repeaterPosition={contactPosition(details)}
               onMap={onMap} onPending={setCliPending}
@@ -434,7 +435,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
               onStatsReset={() => { setStatus(null); setStatsResetSent(true) }}
               onBatteryCalibration={() => { setStatus(null); setBatteryCalibrationSent(true) }}
               onReboot={(notice) => { setLogin(null); setStatus(null); setClients(null); setNeighbors(null); setRebootNotice(notice) }} />
-          </section>}
+          </div>}
         </div>}
       </div>
       {!showLogin && <footer className="repeater-panel-footer">

@@ -273,9 +273,11 @@ firmware reports administrator entries in its access list. For sensors,
 for the selected time window.
 Sensor administrators can also set low- and high-priority alert permissions for
 a client. Commands report when the radio queues them, not when the node executes
-them. Sync to read replies in Chats; these replies are not matched to commands
-and may arrive late. Companion firmware v1.11 and earlier may cause CLI commands
-to be ignored. These workflows were exercised with simulated radios.
+them. Form replies are available in Chats and may arrive late. In room administration,
+choose **CLI** for supported room commands and tagged replies. `help`, `man`,
+`history`, `clear`, and `grep` run locally. For example, `ver | grep -i firmware`
+sends only `ver` and filters the synced reply in the browser. Companion firmware
+v1.11 and earlier may ignore CLI traffic. These workflows were exercised with simulated radios.
 [Room-server firmware](https://github.com/meshcore-dev/MeshCore/blob/main/examples/simple_room_server/MyMesh.cpp) ·
 [Sensor firmware](https://github.com/meshcore-dev/MeshCore/blob/main/examples/simple_sensor/SensorMesh.cpp)
 

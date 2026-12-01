@@ -162,6 +162,54 @@ export function remoteNodeAdminText(action: RemoteNodeAdmin, nodeType: 3 | 4) {
   return prefix + validText(action.text, Math.min(maxRoomTextBytes, maxDirectTextBytes - prefix.length))
 }
 
+const roomQueries = [
+  { command: 'ver', description: 'Read the firmware version' },
+  { command: 'board', description: 'Read the board manufacturer' },
+  { command: 'clock', description: 'Read the room server clock' },
+  { command: 'get name', description: 'Read the advertised name' },
+  { command: 'get role', description: 'Read the reported firmware role' },
+  { command: 'get public.key', description: 'Read the reported public key' },
+  { command: 'get allow.read.only', description: 'Read automatic read-only entry' },
+] as const
+
+const roomSettings = [
+  { command: 'set name', usage: 'set name <name>', description: 'Change the advertised name' },
+  { command: 'set allow.read.only on', description: 'Enable automatic read-only entry',
+    warning: 'Unrecognized passwords can grant read-only access.' },
+  { command: 'set allow.read.only off', description: 'Disable automatic read-only entry',
+    warning: 'Existing access-list entries keep their permissions.' },
+  { command: 'room.post', usage: 'room.post <message>', description: 'Post an announcement as the room server' },
+  { command: 'setperm', usage: 'setperm <public-key> <0–3>', description: 'Set room client permissions' },
+] as const
+
+export const roomCliCommands = [...roomQueries, ...roomSettings] as const
+
+export function roomCliCommand(command: string) {
+  const query = roomQueries.find((entry) => entry.command === command)
+  if (query) return { ...query, confirm: false }
+  const setting = roomSettings.find((entry) => 'usage' in entry ? command.startsWith(`${entry.command} `) : command === entry.command)
+  if (!setting) throw new Error('Choose a supported room server command. Type help for the list.')
+  const value = command.slice(setting.command.length + 1)
+  let action: RemoteNodeAdmin
+  switch (setting.command) {
+    case 'set name': action = { kind: 'name', value }; break
+    case 'room.post':
+      action = { kind: 'room-announcement', text: validText(value, Math.min(maxRoomTextBytes, maxDirectTextBytes - 'AB|room.post '.length)) }
+      break
+    case 'set allow.read.only on':
+    case 'set allow.read.only off': action = { kind: 'allow-read-only', enabled: setting.command.endsWith('on') }; break
+    case 'setperm': {
+      const target = /^([0-9a-f]{64}) ([0-3])$/i.exec(value)
+      if (!target) throw new Error('Usage: setperm <64-digit public key> <0–3>')
+      action = { kind: 'client-permissions', publicKey: target[1].toLowerCase(), permissions: Number(target[2]) }
+      break
+    }
+  }
+  return { command: remoteNodeAdminText(action, 3), description: setting.description, confirm: true,
+    warning: 'warning' in setting ? setting.warning : '',
+    accessTarget: action.kind === 'client-permissions' ? action.publicKey : undefined }
+}
+
 export async function sendRemoteNodeAdmin(link: SerialLink, key: string, text: string) {
   // The companion supplies the radio timestamp for CLI traffic.
   const command = directMessageCommand(key, 0, 0, text)

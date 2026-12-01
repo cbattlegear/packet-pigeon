@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
+import type { MessageSync } from '../integration/message-sync.ts'
 import type { CompanionSession } from '../radio/companion-session.ts'
+import { UncertainRepeaterCliError } from '../radio/repeater-cli.ts'
+import { roomCliCommand, roomCliCommands } from '../radio/remote-nodes.ts'
 import type { RemoteNodeAdmin } from '../radio/remote-nodes.ts'
+import { NodeTerminal } from './NodeTerminal.tsx'
+import { useNodeCliReplies } from './use-node-cli-replies.ts'
+import type { TerminalInvocation } from './use-node-cli-replies.ts'
 
 export type RemoteNodeLoginSession = Pick<CompanionSession, 'getRemoteNodeAccess' | 'loginNode'>
 export type RemoteNodeSession = RemoteNodeLoginSession & Pick<CompanionSession,
-  'readRoomStatus' | 'readNodeClients' | 'readSensorHistory' | 'administerNode'>
+  'readRoomStatus' | 'readNodeClients' | 'readSensorHistory' | 'administerNode' | 'sendRoomCommand'>
+
+type RoomMessageSync = Pick<MessageSync, 'subscribe' | 'getSnapshot' | 'subscribeToSavedReceipts' | 'sync'>
 
 type Target = { radioKey: string; nodeKey: string; name: string; type: 3 | 4; active: boolean; ready: boolean; busy: boolean }
 
@@ -69,13 +77,14 @@ export function RemoteNodeLogin({ session, radioKey, nodeKey, type, active, read
   </section>
 }
 
-export function RemoteNodePanel({ session, ...target }: Target & { session: RemoteNodeSession }) {
+export function RemoteNodePanel({ session, messageSync, ...target }: Target & { session: RemoteNodeSession; messageSync: RoomMessageSync }) {
   const { radioKey, nodeKey, name, type, active, ready, busy } = target
   const access = session.getRemoteNodeAccess(radioKey, nodeKey)
   const action = useNodeAction(active)
   const [roomStatus, setRoomStatus] = useState<Awaited<ReturnType<RemoteNodeSession['readRoomStatus']>>>()
   const [clients, setClients] = useState<Awaited<ReturnType<RemoteNodeSession['readNodeClients']>>>()
   const [history, setHistory] = useState<Awaited<ReturnType<RemoteNodeSession['readSensorHistory']>>>()
+  const [adminView, setAdminView] = useState<'Admin tools' | 'CLI'>('Admin tools')
   const admin = access?.role === 'admin'
   const disabled = !ready || busy || action.waiting
   const sensor = type === 4
@@ -127,6 +136,11 @@ export function RemoteNodePanel({ session, ...target }: Target & { session: Remo
     </section>}
     {admin && <details className="contact-management">
       <summary>{sensor ? 'Sensor administration' : 'Room administration'}</summary>
+      {!sensor && <nav className="repeater-view-nav room-admin-nav" aria-label="Room administration views">
+        {(['Admin tools', 'CLI'] as const).map((view) => <button type="button" aria-pressed={adminView === view}
+          key={view} onClick={() => setAdminView(view)}>{view}</button>)}
+      </nav>}
+      <div className={sensor ? undefined : 'room-settings'} hidden={!sensor && adminView !== 'Admin tools'}>
       <div className="contact-actions"><button type="button" disabled={disabled}
         onClick={() => void action.run(async (signal) => setClients(await session.readNodeClients(radioKey, nodeKey, signal)))}>
         Read access list
@@ -162,11 +176,7 @@ export function RemoteNodePanel({ session, ...target }: Target & { session: Remo
         <button type="submit" disabled={disabled}>Set advertised name</button>
       </form>
       {!sensor && <>
-        <p>With automatic read-only entry enabled, an unrecognized password can grant read-only access.
-          Disabling it does not revoke existing access-list entries; known clients may still sign in with a blank password.
-          A blank room password may still grant posting access.</p>
-        <p>Companion firmware v1.11 and earlier may cause these commands to be ignored.
-          Read and change replies sync automatically into Chats while connected; they are not matched to commands and may arrive late.</p>
+        <h4>Automatic read-only entry</h4>
         <div className="contact-actions">
           <button type="button" disabled={disabled}
             onClick={() => send({ kind: 'read-allow-read-only' }, 'Read automatic read-only entry', false)}>Read read-only setting</button>
@@ -177,6 +187,7 @@ export function RemoteNodePanel({ session, ...target }: Target & { session: Remo
             onClick={() => send({ kind: 'allow-read-only', enabled: false }, 'Disable automatic read-only entry', true,
               'Existing access-list entries are not revoked; known clients may still sign in with a blank password.')}>Disable automatic read-only entry</button>
         </div>
+        <h4>Announcements</h4>
         <form className="contact-actions" onSubmit={(event) => {
           event.preventDefault()
           send({ kind: 'room-announcement', text: String(new FormData(event.currentTarget).get('announcement')) }, 'Post an announcement')
@@ -185,9 +196,57 @@ export function RemoteNodePanel({ session, ...target }: Target & { session: Remo
           <button type="submit" disabled={disabled}>Post announcement</button>
         </form>
       </>}
+      </div>
+      {!sensor && <RoomTerminal target={target} session={session} messageSync={messageSync} action={action}
+        active={adminView === 'CLI'} disabled={disabled} />}
     </details>}
     {action.waiting && <button type="button" onClick={action.stop}>Stop waiting for node</button>}
     {action.notice && <p role="status">{action.notice}</p>}
     {action.error && <p role="alert">{action.error}</p>}
   </div>
+}
+
+function RoomTerminal({ target, session, messageSync, action, active, disabled }: {
+  target: Target
+  session: RemoteNodeSession
+  messageSync: RoomMessageSync
+  action: ReturnType<typeof useNodeAction>
+  active: boolean
+  disabled: boolean
+}) {
+  const { radioKey, nodeKey, name } = target
+  const { history, now, record } = useNodeCliReplies(messageSync, radioKey, nodeKey)
+  const sync = useSyncExternalStore(messageSync.subscribe, messageSync.getSnapshot)
+  const blocked = disabled || sync.syncing
+
+  function run(command: string, invocation: TerminalInvocation) {
+    const update = roomCliCommand(command)
+    if ('accessTarget' in update && (update.accessTarget === radioKey || update.accessTarget === nodeKey)) {
+      throw new Error('Use Admin tools to change access for the connected radio.')
+    }
+    if (update.confirm && !window.confirm(`${update.description} on ${name}? This will transmit over the mesh.${
+      'warning' in update && update.warning ? ` ${update.warning}` : ''}`)) return
+    void action.run(async (signal) => {
+      try {
+        const result = await session.sendRoomCommand(radioKey, nodeKey, update.command, update.confirm, signal)
+        record({ command: update.command, description: update.description, tag: result.tag, route: result.route,
+          deadline: Date.now() + result.timeoutMs, unconfirmed: false, invocation })
+      } catch (error) {
+        if (error instanceof UncertainRepeaterCliError) {
+          record({ command: update.command, description: update.description, tag: error.tag, route: null,
+            deadline: Date.now() + 120_000, unconfirmed: true, invocation })
+        }
+        throw error
+      }
+    })
+  }
+
+  return <section className="repeater-terminal-view room-terminal" aria-label="CLI" hidden={!active}>
+    <div className="repeater-section-heading">
+      <h3>CLI</h3>
+      <button type="button" disabled={blocked} onClick={() => void messageSync.sync()}>Sync messages for replies</button>
+    </div>
+    <NodeTerminal active={active && target.active} name={name} commands={roomCliCommands} history={history} now={now}
+      ready={!blocked} pending={action.waiting} onCommand={run} />
+  </section>
 }
