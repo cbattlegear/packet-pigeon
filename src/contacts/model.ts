@@ -39,19 +39,22 @@ export function contactEntries(
   messages: readonly StoredMessage[],
 ): ContactEntry[] {
   const byPreference = new Map(preferences.map((preference) => [preference.publicKey, preference]))
-  const byKey = new Map(contacts.map(({ publicKey }) => [publicKey.toLowerCase(), publicKey]))
-  const prefixes = new Map<string, string | null>()
-  for (const { publicKey } of contacts) {
-    const prefix = publicKey.slice(0, 12).toLowerCase()
-    prefixes.set(prefix, prefixes.has(prefix) ? null : publicKey)
+  const byKey = new Map(contacts.map((contact) => [contact.publicKey.toLowerCase(), contact]))
+  const prefixes = new Map<string, StoredContact | null>()
+  for (const contact of contacts) {
+    const prefix = contact.publicKey.slice(0, 12).toLowerCase()
+    prefixes.set(prefix, prefixes.has(prefix) ? null : contact)
   }
   const latest = new Map<string, number>()
   for (const message of messages) {
     if (!message.conversationId.startsWith('direct:') || message.timestamp === null
       || !Number.isFinite(message.timestamp) || Math.abs(message.timestamp) > 8.64e15) continue
     const sender = message.conversationId.slice(7).toLowerCase()
-    const key = byKey.get(sender) ?? prefixes.get(sender)
-    if (key && message.timestamp > (latest.get(key) ?? -Infinity)) latest.set(key, message.timestamp)
+    const contact = byKey.get(sender) ?? prefixes.get(sender)
+    if (!contact || contact.details?.type === 2) continue
+    if (message.timestamp > (latest.get(contact.publicKey) ?? -Infinity)) {
+      latest.set(contact.publicKey, message.timestamp)
+    }
   }
 
   return contacts.map((contact) => {

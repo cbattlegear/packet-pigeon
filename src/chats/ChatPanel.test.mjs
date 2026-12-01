@@ -152,6 +152,20 @@ test('distinguishes loading, absent cache, and refresh failures for the selected
     assert.match(stale, /Showing previously loaded data/)
     assert.match(stale, /Conversation with Test/)
     assert.match(stale, /Retry loading chats/)
+    const repeater = '22'.repeat(32)
+    const repeaterOnly = render({ state: 'ready' }, {
+      contacts: [{ publicKey: repeater, name: '⚔️ BTG Roof', details: { type: 2, flags: 0, pathLength: 0,
+        pathHex: '', lastAdvertisedAt: 0, latitude: 0, longitude: 0, lastModifiedAt: 0 } }],
+      channels: [],
+      messages: [{ id: 'cli', conversationId: `direct:${repeater.slice(0, 12)}`, sender: repeater.slice(0, 12),
+        timestamp: 123000, text: 'NM|Elecrow ThinkNode M6',
+        receipt: { kind: 'direct-text', receiptId: 'cli', senderKeyPrefix: repeater.slice(0, 12), signatureHex: null,
+          textType: 1, senderTimestamp: 123, text: 'NM|Elecrow ThinkNode M6', pathLength: 0, snrDb: null } }],
+      drafts: [],
+      preferences: { selectedConversationId: `direct:${repeater}` },
+    })
+    assert.match(repeaterOnly, /No conversations/)
+    assert.doesNotMatch(repeaterOnly, /BTG Roof|ThinkNode/)
   } finally {
     await vite.close()
   }

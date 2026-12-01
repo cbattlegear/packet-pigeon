@@ -566,8 +566,9 @@ acceptance is not proof that the repeater executed a
 command. **Sync messages for replies**
 remains available to explicitly recheck and save the ordinary message queue,
 including unrelated messages; incoming replies also sync automatically while
-connected. CLI replies are saved in Chats; replies
-from uniquely identified saved repeaters do not generate message notifications.
+connected. CLI replies are saved in the local message cache for reply matching,
+but repeater conversations and CLI replies are excluded from Chats and do not
+generate message notifications.
 The searchable history in Contacts lasts only while that repeater remains
 selected. Reply tags are unique within the tab, but a delayed reply from an
 earlier browser session can still be mistaken for a new response. Commands are

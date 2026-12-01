@@ -186,8 +186,10 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
   const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format, [locale])
   const listDate = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format, [locale])
   const radioSelection = selection?.key === radioKey ? selection : null
-  const preferred = radioSelection?.id ?? data?.preferences?.selectedConversationId
-  const selected = items.find((item) => item.id === preferred) ?? items[0]
+  const savedId = data?.preferences?.selectedConversationId
+  const selected = (radioSelection ? items.find((item) => item.id === radioSelection.id) : undefined)
+    ?? (savedId ? items.find((item) => item.id === savedId) : undefined)
+    ?? items[0]
   const searchTarget = radioSelection?.id === selected?.id ? radioSelection?.searchTarget : undefined
   const regionNames: NamedRegion[] | null = data?.channelScopes !== undefined && !validChannelScopeSettings(data.channelScopes)
     ? null : [

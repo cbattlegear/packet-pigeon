@@ -162,3 +162,68 @@ test('keeps a draft accessible when its contact or channel is no longer cached',
   assert.equal(items.find((item) => item.id === `direct:${first}`).recipient, null)
   assert.equal(items.find((item) => item.id === 'channel:3').channel, null)
 })
+
+test('excludes repeater CLI replies and repeater direct conversations while preserving room, sensor, and companion behavior', () => {
+  const repeater = '22'.repeat(32)
+  const collidingRepeaterA = 'c0c0c0c0c0c0' + '11'.repeat(26)
+  const collidingRepeaterB = 'c0c0c0c0c0c0' + '22'.repeat(26)
+  const mixedCompanion = 'd0d0d0d0d0d0' + '11'.repeat(26)
+  const mixedRepeater = 'd0d0d0d0d0d0' + '22'.repeat(26)
+  const unsavedRepeater = 'e0e0e0e0e0e0' + '33'.repeat(26)
+  const room = '33'.repeat(32)
+  const sensor = '44'.repeat(32)
+  const companion = '11'.repeat(32)
+  const cli = (id, keyOrPrefix, text, textType = 1) => ({
+    id, conversationId: `direct:${keyOrPrefix}`, sender: keyOrPrefix.slice(0, 12),
+    timestamp: 200000, text,
+    receipt: { kind: 'direct-text', receiptId: id, senderKeyPrefix: keyOrPrefix.slice(0, 12),
+      signatureHex: null, textType, senderTimestamp: 200, text, pathLength: 0, snrDb: null },
+  })
+  const data = {
+    contacts: [
+      { publicKey: repeater, name: '⚔️ BTG Roof', details: { ...details, type: 2 } },
+      { publicKey: collidingRepeaterA, name: 'Ridge A', details: { ...details, type: 2 } },
+      { publicKey: collidingRepeaterB, name: 'Ridge B', details: { ...details, type: 2 } },
+      { publicKey: mixedCompanion, name: 'Mixed Companion', details: { ...details, type: 1 } },
+      { publicKey: mixedRepeater, name: 'Mixed Repeater', details: { ...details, type: 2 } },
+      { publicKey: room, name: 'Study room', details: { ...details, type: 3 } },
+      { publicKey: sensor, name: 'Creek sensor', details: { ...details, type: 4 } },
+      { publicKey: companion, name: 'Friend', details: { ...details, type: 1 } },
+    ],
+    discoveries: [
+      { publicKey: unsavedRepeater, heardAt: 1000, type: 2 },
+    ],
+    channels: [],
+    drafts: [
+      { conversationId: `direct:${repeater}`, text: 'Stale repeater draft' },
+      { conversationId: `direct:${collidingRepeaterA.slice(0, 12)}`, text: 'Stale colliding repeater draft' },
+      { conversationId: `direct:${unsavedRepeater}`, text: 'Stale removed repeater draft' },
+    ],
+    preferences: { selectedConversationId: `direct:${repeater}` },
+    messages: [
+      cli('rep-prefix', repeater.slice(0, 12), 'NM|Elecrow ThinkNode M6'),
+      cli('rep-cached-full', repeater, 'VR|1.6.0'),
+      cli('rep-colliding', collidingRepeaterA.slice(0, 12), 'NM|Ridge Relay'),
+      cli('rep-unsaved-prefix', unsavedRepeater.slice(0, 12), 'NM|Removed Repeater'),
+      cli('rep-unsaved-full', unsavedRepeater, 'VR|1.5.0'),
+      cli('mixed-collision', mixedCompanion.slice(0, 12), 'Ambiguous sender', 0),
+      cli('room-reply', room.slice(0, 12), '> allow.read.only off'),
+      cli('sensor-reply', sensor.slice(0, 12), 'Settings updated'),
+      cli('companion-cli', companion.slice(0, 12), 'Companion command reply'),
+    ],
+  }
+  const items = conversations(data, [`direct:${repeater.slice(0, 12)}`])
+  assert.deepEqual(items.map(({ id }) => id).sort(), [
+    `direct:${companion}`,
+    `direct:${mixedCompanion}`,
+    `direct:${mixedCompanion.slice(0, 12)}`,
+    `direct:${room}`,
+    `direct:${sensor}`,
+  ].sort())
+  assert.equal(items.find((item) => item.id === `direct:${room}`)?.messages[0]?.id, 'room-reply')
+  assert.equal(items.find((item) => item.id === `direct:${sensor}`)?.messages[0]?.id, 'sensor-reply')
+  assert.equal(items.find((item) => item.id === `direct:${companion}`)?.messages[0]?.id, 'companion-cli')
+  assert.equal(items.find((item) => item.id === `direct:${mixedCompanion.slice(0, 12)}`)?.recipient, null)
+  assert.deepEqual(searchChatHistory(items, 'ThinkNode'), [])
+  assert.deepEqual(searchChatHistory(items, 'Removed Repeater'), [])
+})
