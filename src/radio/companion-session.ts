@@ -40,7 +40,7 @@ import { parseRepeaterNeighborPage, readTaggedRepeaterStatus, repeaterNeighborRe
   UncertainRepeaterRequestError, verifyRepeaterLogin } from './repeater-management.ts'
 import type { RepeaterLogin, RepeaterNeighborOrder, RepeaterStatus } from './repeater-management.ts'
 import { RememberedRepeaterPasswords } from './remembered-repeater-passwords.ts'
-import { allocateRepeaterCliTag, isRepeaterRebootCommand, repeaterCliCommand, sendRepeaterCli, UncertainRepeaterCliError } from './repeater-cli.ts'
+import { allocateRepeaterCliTag, isRepeaterRebootCommand, repeaterCliCommand, sendRepeaterCli, sendTaggedNodeCli, UncertainRepeaterCliError } from './repeater-cli.ts'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import type { IdentityRecoveryPreparation } from './identity-backup.ts'
 import { browserCompanionConnectionPersistence } from './companion-connection.ts'
@@ -650,6 +650,28 @@ export class CompanionSession {
       return route
     })
 
+  readonly sendRoomCommand = (radioKey: string, nodeKey: string, command: string, confirmed: boolean, signal: AbortSignal) =>
+    this.withRemoteNode(radioKey, nodeKey, signal, async (link, { publicKey, type }, attempt, active) => {
+      if (type !== 3 || attempt.remoteAccess?.get(publicKey)?.role !== 'admin') {
+        throw new Error('Sign in to the room server as an administrator before using its CLI.')
+      }
+      const { roomCliCommand } = await import('./remote-nodes.ts')
+      const action = roomCliCommand(command)
+      if (action.confirm && !confirmed) throw new Error('Confirm the room command before sending.')
+      if ('accessTarget' in action && (action.accessTarget === radioKey || action.accessTarget === publicKey)) {
+        throw new Error('Use Admin tools to change access for the connected radio.')
+      }
+      active.throwIfAborted()
+      return sendTaggedNodeCli(link, publicKey, action.command, this.nextNodeCliTag(radioKey, publicKey))
+    })
+
+  private nextNodeCliTag(radioKey: string, nodeKey: string) {
+    const target = `${radioKey}:${nodeKey}`
+    const tags = this.repeaterCliTags.get(target) ?? new Set<string>()
+    this.repeaterCliTags.set(target, tags)
+    return allocateRepeaterCliTag(tags)
+  }
+
   readonly hasRememberedRepeaterPassword = (radioKey: string, contactKey: string) =>
     this.#repeaterPasswords.has(radioKey, contactKey)
 
@@ -846,10 +868,7 @@ export class CompanionSession {
           throw new Error('The repeater route changed after login. Log in again before using its CLI.')
         }
         request.throwIfAborted()
-        const tagKey = `${radioKey}:${key}`
-        const tags = this.repeaterCliTags.get(tagKey) ?? new Set<string>()
-        this.repeaterCliTags.set(tagKey, tags)
-        const tag = allocateRepeaterCliTag(tags)
+        const tag = this.nextNodeCliTag(radioKey, key)
         try {
           const receipt = await sendRepeaterCli(link, key, action.command, tag)
           if (isRepeaterRebootCommand(action.command) && this.repeaterLogin === login) this.repeaterLogin = undefined

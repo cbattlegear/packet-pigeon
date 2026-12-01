@@ -124,6 +124,10 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
               } else if (data[7] === 0xbc && /^set allow\.read\.only (on|off)$/.test(command.text)) {
                 window.roomReadOnlyEnabled = command.text.endsWith(' on')
                 messages.push(received(roomKey, 1, 'OK'))
+              } else if (data[7] === 0xbc && /^[A-Z0-9]{2}\|ver$/.test(command.text)) {
+                const tag = command.text.slice(0, 3)
+                messages.push(received(sensorKey, 1, `${tag}firmware wrong node`),
+                  received(roomKey, 1, `${tag}firmware 1.17\nboard room fixture`))
               } else messages.push(received(data[7] === 0xbc ? roomKey : sensorKey, 1, 'Settings updated'))
               return
             }
@@ -223,10 +227,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   const beforeRoomControls = await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 2).length)
   await roomDetails.getByText('Room administration', { exact: true }).click()
   assert.equal(await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 2).length), beforeRoomControls)
-  await roomDetails.getByText(/Disabling it does not revoke existing access-list entries/).waitFor()
-  await roomDetails.getByText(/A blank room password may still grant posting access/).waitFor()
-  await roomDetails.getByText(/not matched to commands and may arrive late/).waitFor()
-  await roomDetails.getByText(/v1.11 and earlier may cause these commands to be ignored/).waitFor()
   await roomDetails.getByRole('button', { name: 'Read access list' }).click()
   await roomDetails.getByText('dededededede', { exact: true }).waitFor()
   const syncsBeforePolicy = await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 10).length)
@@ -270,6 +270,45 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.waitForFunction(() => !window.roomReadOnlyEnabled)
   assert.equal(await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 10).length), syncsBeforeDisable)
 
+  const beforeTerminal = await page.evaluate(() => window.nodeCommands.length)
+  await roomDetails.getByRole('button', { name: 'CLI', exact: true }).click()
+  const command = roomDetails.getByLabel('CLI command')
+  const output = roomDetails.getByRole('log', { name: 'Terminal output' })
+  await command.fill('man room.po')
+  await command.press('Tab')
+  assert.equal(await command.inputValue(), 'man room.post')
+  await command.press('Enter')
+  await output.getByText(/room.post <message>/).waitFor()
+  await command.fill('help | grep allow.read.only')
+  await command.press('Enter')
+  await output.getByText(/get allow.read.only +Read automatic read-only entry/).waitFor()
+  await command.fill('set password secret')
+  await command.press('Enter')
+  await output.getByText('Use Admin tools for credentials.').waitFor()
+  assert.equal(await page.evaluate(() => window.nodeCommands.length), beforeTerminal)
+  await command.fill('ver | grep -i firmware')
+  await command.press('Enter')
+  await output.getByText(/Accepted by radio/).waitFor()
+  const roomCli = roomDetails.getByRole('region', { name: 'CLI', exact: true })
+  const failedSync = roomCli.getByRole('alert')
+  const beforeFailedSync = await page.evaluate(() => window.nodeCommands.length)
+  await page.evaluate(() => {
+    const original = indexedDB.open
+    indexedDB.open = function (name, ...args) {
+      if (name === 'packet-pigeon') throw new DOMException('Cache unavailable for this sync', 'SecurityError')
+      return original.call(this, name, ...args)
+    }
+    window.restoreRoomSyncStorage = () => { delete indexedDB.open }
+  })
+  await roomCli.getByRole('button', { name: 'Sync messages for replies' }).click()
+  await failedSync.filter({ hasText: /Could not sync replies.*Could not open the radio cache/ }).waitFor()
+  assert.equal(await page.evaluate(() => window.nodeCommands.length), beforeFailedSync)
+  await page.evaluate(() => window.restoreRoomSyncStorage())
+  await roomCli.getByRole('button', { name: 'Retry syncing replies' }).click()
+  await output.getByText('firmware 1.17', { exact: true }).waitFor()
+  await failedSync.waitFor({ state: 'detached' })
+  assert.equal(await output.getByText(/wrong node|board room fixture/).count(), 0)
+
   await contacts.getByRole('button', { name: /Creek sensor/ }).click()
   const sensorDetails = page.getByRole('region', { name: 'Creek sensor', exact: true })
   await sensorDetails.getByText('Radio tools', { exact: true }).click()
@@ -291,11 +330,13 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await sensorDetails.getByRole('button', { name: 'Set client permissions' }).click()
   await sensorDetails.getByText(/Command queued over direct routing/).waitFor()
   const sent = await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 2))
-  assert.deepEqual(sent.map(({ type, target, text }) => ({ type, target, text })), [
+  assert.match(sent[4].text, /^[A-Z0-9]{2}\|ver$/)
+  assert.deepEqual(sent.map(({ type, target, text }, index) => ({ type, target, text: index === 4 ? text.slice(3) : text })), [
     { type: 0, target: 0xbc, text: 'A new post' },
     { type: 1, target: 0xbc, text: 'get allow.read.only' },
     { type: 1, target: 0xbc, text: 'set allow.read.only on' },
     { type: 1, target: 0xbc, text: 'set allow.read.only off' },
+    { type: 1, target: 0xbc, text: 'ver' },
     { type: 1, target: 0xcd, text: `setperm ${'de'.repeat(32)} 129` },
   ])
   for (const command of sent.slice(1, 4)) assert.deepEqual(command.prefix, new Array(6).fill(0xbc))

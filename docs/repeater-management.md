@@ -3,7 +3,7 @@
 Select a saved repeater in Contacts and choose **Manage repeater** to open
 management in the workspace beside the directory. After login,
 **Overview** and **Neighbors** are available. Administrator access also opens
-**Access** and **Admin tools**. Choose **Contact details** to return to the
+**Access**, **Admin tools**, and **CLI**. Choose **Contact details** to return to the
 contact, or **Switch access** to log in with a different password.
 
 ## Sign-in and saved credentials
@@ -108,9 +108,14 @@ repeater's role is not offered.
 
 ## Administrator CLI
 
-Open **Admin tools** to jump to management settings, view command history, or search and send a limited set
-of read-only queries, including `neighbors` for recent repeater-heard nodes,
-which can map unique matches with saved positions as separate points rather
+Open **Admin tools** to browse settings by category or search by setting name or command.
+Open **CLI** to type supported commands. Use `help` to see the list, `man <command>`
+for syntax and notes, Tab to complete, and Up or Down to recall commands.
+`clear`, `history`, `help`, `man`, and pipe-based `grep` run in the browser.
+For example, use `help | grep -i region` or `neighbors | grep -n 1234`.
+`grep` matches literal text and supports `-i`, `-v`, `-n`, and `-F`.
+The `neighbors` reply lists recently heard nodes. **Command activity** can map
+unique matches with saved positions as separate points rather
 than a route. Unknown or ambiguous four-byte prefixes are not mapped.
 The `get public.key` query compares a recognized reply with the saved contact;
 a match alone does not prove identity, and replies can be delayed or
@@ -221,17 +226,15 @@ command may still arrive later. Firmware support varies.
 
 ## Searching and sending CLI commands
 
-Search also finds supported management forms by name or command and can open
-them without sending anything; the forms retain their separate confirmations.
-Administrators can also type a supported read-only CLI query, including
-`region get <name>` and `get freq`; this is not an unrestricted console.
-Use management controls for changes and do not enter passwords or private
-keys. The field clears on submission, and synced replies are saved with other
-messages. The frequency query reports the preference, not the active radio
+Searching or opening an admin form sends nothing. Management forms and typed
+changes retain confirmation. Enter credentials through the dedicated password
+form. Synced replies are saved with other messages and stay available in
+**Command activity**. Companion firmware v1.11 and earlier may ignore CLI traffic.
+The frequency query reports the preference, not the active radio
 frequency or proof of persistence; v1.14.1 uses floating-point precision.
-Read-only entries in CLI history can be sent again explicitly; each send is a
-new mesh request, and replies sync automatically while connected. Earlier requests or
-replies may still arrive. Management actions cannot be repeated from history.
+Read-only entries in **Command activity** can be sent again explicitly. Recalling
+a command in the terminal fills the prompt. Enter runs it and confirmations still
+apply to changes. Replies sync automatically while connected and may arrive late.
 
 ## Neighbor discovery and inspection
 

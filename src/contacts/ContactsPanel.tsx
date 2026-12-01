@@ -444,7 +444,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
             radioControls={<>
               {(detail.details?.type === 3 || detail.details?.type === 4) && detail.publicKey !== radioKey &&
                 <Suspense fallback={null}>
-                  <RemoteNodePanel key={`node:${detail.publicKey}`} session={session} radioKey={radioKey} nodeKey={detail.publicKey}
+                  <RemoteNodePanel key={`node:${detail.publicKey}`} session={session} messageSync={messageSync} radioKey={radioKey} nodeKey={detail.publicKey}
                     name={detail.displayName} type={detail.details.type} active={active && showDetail && !managing} ready={canWrite} busy={busy || radioBusy} />
                 </Suspense>}
               {detail.publicKey !== radioKey && <ContactTelemetry key={`telemetry:${detail.publicKey}`} active={active && showDetail && !managing} session={session}

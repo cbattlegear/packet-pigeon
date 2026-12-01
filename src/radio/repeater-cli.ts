@@ -615,7 +615,11 @@ export function allocateRepeaterCliTag(used: Set<string>) {
 }
 
 export async function sendRepeaterCli(link: SerialLink, key: string, command: string, tag: string): Promise<RepeaterCliReceipt> {
-  const frame = directMessageCommand(key, 0, 0, `${tag}|${repeaterCliCommand(command).command}`)
+  return sendTaggedNodeCli(link, key, repeaterCliCommand(command).command, tag)
+}
+
+export async function sendTaggedNodeCli(link: SerialLink, key: string, command: string, tag: string): Promise<RepeaterCliReceipt> {
+  const frame = directMessageCommand(key, 0, 0, `${tag}|${command}`)
   frame[1] = 1
   let rejected = false
   try {
