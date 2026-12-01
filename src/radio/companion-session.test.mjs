@@ -2865,6 +2865,51 @@ test('a late ACK during the next contact refresh prevents a duplicate transmissi
   await session.disconnect()
 })
 
+test('a framed startup can wait past one bare OK without resending a read', async (t) => {
+  for (const target of [22, 1, 4, 31]) {
+    await t.test(`command ${target}`, async () => {
+      const port = new FixturePort(([code], serial) => {
+        if (code === target) serial.emit(0)
+        if (code === 22) serial.emit(...deviceInfo(1))
+        else if (code === 1) serial.emit(...selfInfo())
+        else if (code === 4) { serial.emit(2, 0, 0, 0, 0); serial.emit(4, 0, 0, 0, 0) }
+        else if (code === 31) serial.emit(18, 0, ...new Uint8Array(48))
+        else assert.fail(`Unexpected command ${code}`)
+      })
+      const session = sessionWith(port)
+      await session.connect()
+      assert.equal(session.getSnapshot().phase, 'ready')
+      assert.equal(session.getSnapshot().error, null)
+      assert.deepEqual(port.commands.map(([code]) => code), [22, 1, 4, 31])
+      await session.disconnect()
+    })
+  }
+})
+
+test('startup requires the structured reply and bounds ignored acknowledgements', async (t) => {
+  for (const failure of ['missing identity', 'repeated OK', 'malformed OK']) {
+    await t.test(failure, async () => {
+      const port = new FixturePort(([code], serial) => {
+        if (code === 22) serial.emit(...deviceInfo())
+        else if (code === 1) {
+          if (failure === 'malformed OK') serial.emit(0, 1)
+          else serial.emit(0)
+          if (failure === 'repeated OK') serial.emit(0)
+        } else assert.fail(`Unexpected command ${code}`)
+      })
+      const session = sessionWith(port, 35)
+      await session.connect()
+      const { phase, error, device } = session.getSnapshot()
+      assert.equal(phase, 'error')
+      assert.equal(error.code, failure === 'missing identity' ? 'timeout' : 'protocol')
+      assert.match(error.message, /Could not read the radio identity over USB\. The radio returned OK \(0x00\)/)
+      assert.equal(device, null)
+      assert.deepEqual(port.commands.map(([code]) => code), [22, 1])
+      assert.equal(port.closed, true)
+    })
+  }
+})
+
 test('handshakes and syncs advertised slots without dequeuing messages', async () => {
   const pendingMessages = [
     [16, 0xf6, 0, 0, 1, 2, 3, 4, 5, 6, 0xff, 2, 42, 0, 0, 0, 7, 8, 9, 10, ...encode('hello')],

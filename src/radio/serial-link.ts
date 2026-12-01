@@ -199,6 +199,9 @@ export function expectResponse(frame: Uint8Array, ...expected: number[]) {
     throw new CompanionError('device-error', `The companion rejected the command${detail}.`)
   }
   if (!expected.includes(code)) {
+    if (code === Response.ok) {
+      throw new CompanionError('protocol', 'The radio returned OK (0x00) in place of the required reply.')
+    }
     throw new CompanionError('protocol', `Unexpected companion response 0x${code.toString(16)}.`)
   }
 }

@@ -28,6 +28,11 @@ test('USB refresh requires an explicit reopen without sending a handshake first'
         const command = [...packet.slice(3)]
         fixture.commands.push(command)
         if (command[0] === 22) {
+          if (sessionStorage.getItem('packet-pigeon:only-ok')) {
+            emit([0])
+            return
+          }
+          emit([0])
           emit(Uint8Array.of(13, 14, 100, 0, ...new Uint8Array(78)))
         } else if (command[0] === 1) {
           emit(Uint8Array.of(
@@ -97,4 +102,18 @@ test('USB refresh requires an explicit reopen without sending a handshake first'
   await page.getByText('Connect radio', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.connectionFixture.scans), 0)
   assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands), [])
+
+  await page.evaluate(() => {
+    sessionStorage.setItem('packet-pigeon:only-ok', 'yes')
+    window.location.hash = 'contacts'
+  })
+  await page.reload()
+  await page.getByRole('combobox', { name: 'Cached radio' }).getByRole('option', { name: /Browser Refresh Fixture/ })
+    .waitFor({ state: 'attached' })
+  await openWorkspaceMenu(page, 'Radio connection')
+  await page.getByRole('button', { name: 'Connect USB' }).click()
+  await page.getByText(/Could not read radio capabilities over USB.*OK \(0x00\) without the requested data/).waitFor()
+  await page.getByRole('combobox', { name: 'Cached radio' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.connectionFixture.commands), [[22, 3]])
+  assert.equal(await page.evaluate(() => window.connectionFixture.opens), 1)
 })

@@ -49,6 +49,12 @@ reset: Packet Pigeon does not enter the bootloader or send firmware-loader
 bytes; a bootloader reset requires an intentionally supplied DTR/RTS or reset
 sequence and is outside the read-only companion handshake.
 
+During framed startup, one bare OK may be followed by the requested data. The
+app waits for that data before advancing, without resending the request on the
+same connection.
+If startup fails, the banner identifies the read that failed. Cached contacts
+remain available while disconnected.
+
 `src/radio` exports `CompanionSession` and `getWebSerialSupport()`;
 `connect()` must be called directly from a user action for the port chooser.
 

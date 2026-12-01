@@ -19,7 +19,7 @@ import type { DirectSendReceipt } from './direct-message.ts'
 import { browserBluetoothEnvironment, chooseBluetoothDevice, openBluetoothPort } from './web-bluetooth.ts'
 import type { CompanionBluetoothDevice, WebBluetoothEnvironment } from './web-bluetooth.ts'
 import { getLanCompanionUrl } from './lan-bridge.ts'
-import { framedTransport } from './transport.ts'
+import { framedTransport, transportName } from './transport.ts'
 import type { CompanionTransport } from './transport.ts'
 import {
   readAdvertPath, readAutoAddPolicy, readNoiseFloor, requestRepeaterDetails, scanNearby, sendNearbyRequest, writeAutoAddPolicy,
@@ -83,6 +83,7 @@ interface Attempt {
   recovering?: boolean
   scopePending?: boolean
   maintenance?: boolean
+  startup?: { step: string; skippedOk: boolean }
   remoteAccess?: Map<string, RemoteNodeAccess>
   unconfirmedNodeLogins?: Set<string>
 }
@@ -110,6 +111,15 @@ function cleanupError(cause: unknown) {
 function scopeRecoveryError(cause: unknown) {
   return new CompanionError('scope-recovery',
     'Scope recovery could not finish. The radio may retain a temporary override. Check browser storage and reconnect to retry before using the radio.', { cause })
+}
+
+function startupError(error: CompanionError, attempt: Attempt, transport: CompanionTransport | null) {
+  const startup = attempt.startup
+  if (!startup || (error.code !== 'protocol' && error.code !== 'timeout')) return error
+  const connection = transport ? ` over ${transportName(transport)}` : ''
+  const detail = startup.skippedOk && error.code === 'timeout'
+    ? 'The radio returned OK (0x00) without the requested data. Reconnect to retry.' : error.message
+  return new CompanionError(error.code, `Could not ${startup.step}${connection}. ${detail}`, { cause: error })
 }
 
 export class CompanionSession {
@@ -190,7 +200,7 @@ export class CompanionSession {
     if (this.attempt !== attempt) return
     if (attempt.recovering) return
     const scopePending = attempt.scopePending
-    if (scopePending) error = scopeRecoveryError(error)
+    error = scopePending ? scopeRecoveryError(error) : startupError(error, attempt, this.snapshot.transport)
     this.attempt = undefined
     if (attempt.link) {
       this.cleanup = attempt.link.close()
@@ -994,11 +1004,13 @@ export class CompanionSession {
       return result.policy
     })
   )
-  private async readContacts(link: SerialLink, progress?: (status: SyncProgress) => void) {
+  private async readContacts(link: SerialLink, progress?: (status: SyncProgress) => void,
+    skipStartupAck?: (frame: Uint8Array) => boolean) {
     const contacts: CompanionContact[] = []
     let total: number | null = null
     await link.request(Uint8Array.of(Command.contacts), (frame) => {
       if (total === null) {
+        if (skipStartupAck?.(frame)) return
         expectResponse(frame, Response.contactsStart)
         total = contactCount(frame)
       } else {
@@ -1699,7 +1711,18 @@ export class CompanionSession {
   }
 
   private async initialize(attempt: Attempt, link: SerialLink) {
+    let skippedOk = false
+    const skipStartupAck = (frame: Uint8Array) => {
+      // A bare OK from a previous command cannot satisfy these read-only requests.
+      // Wait for a structured reply without resending or opening the port again.
+      if (!framedTransport(this.snapshot.transport) || skippedOk || frame.length !== 1 || frame[0] !== Response.ok) return false
+      skippedOk = true
+      if (attempt.startup) attempt.startup.skippedOk = true
+      return true
+    }
+    attempt.startup = { step: 'read radio capabilities', skippedOk: false }
     const capabilities = await link.request(Uint8Array.of(Command.deviceQuery, 3), (frame) => {
+      if (skipStartupAck(frame)) return
       expectResponse(frame, Response.deviceInfo)
       return { value: decodeCapabilities(frame) }
     })
@@ -1707,7 +1730,9 @@ export class CompanionSession {
     const start = new Uint8Array(8 + appName.length)
     start[0] = Command.appStart
     start.set(appName, 8)
+    attempt.startup = { step: 'read the radio identity', skippedOk: false }
     const device = await link.request(start, (frame) => {
+      if (skipStartupAck(frame)) return
       expectResponse(frame, Response.selfInfo)
       return { value: decodeSelf(frame, capabilities) }
     })
@@ -1718,17 +1743,21 @@ export class CompanionSession {
     this.expectedKey = device.publicKey
     this.update({ device })
     if (this.attempt !== attempt) return
+    attempt.startup = undefined
     await this.recoverScope(attempt, link, device)
     if (this.attempt !== attempt) return
     this.update({ device, phase: 'syncing', progress: { stage: 'contacts', completed: 0, total: null } })
 
-    const contacts = await this.readContacts(link, (progress) => this.update({ progress }))
+    attempt.startup = { step: 'read contacts', skippedOk: false }
+    const contacts = await this.readContacts(link, (progress) => this.update({ progress }), skipStartupAck)
     if (this.attempt !== attempt) return
     const slots = capabilities.maxChannels
     this.update({ contacts, progress: { stage: 'channels', completed: 0, total: slots } })
     const channels: CompanionChannel[] = []
     for (let index = 0; index < slots; index++) {
+      attempt.startup = { step: `read channel slot ${index}`, skippedOk: false }
       const channel = await link.request(Uint8Array.of(Command.channel, index), (frame) => {
+        if (skipStartupAck(frame)) return
         if (frame[0] === Response.error && frame[1] === 2) return { value: null }
         expectResponse(frame, Response.channelInfo)
         return { value: decodeChannel(frame, index) }
@@ -1738,6 +1767,7 @@ export class CompanionSession {
       this.update({ progress: { stage: 'channels', completed: index + 1, total: slots } })
     }
     if (this.attempt !== attempt) return
+    attempt.startup = undefined
     this.update({ channels })
     this.update({ phase: 'ready', progress: null })
     this.rememberConnection(device.publicKey)
@@ -1866,7 +1896,8 @@ export class CompanionSession {
           if (attempt.link) this.cleanup = attempt.link.close()
           await this.cleanup
           if (error instanceof CompanionError && (error.code === 'identity' || error.code === 'scope-recovery')) throw error
-          lastError = error instanceof CompanionError ? error : new CompanionError('open-failed', 'Could not reopen the radio connection.', { cause: error })
+          lastError = error instanceof CompanionError ? startupError(error, attempt, connection.kind)
+            : new CompanionError('open-failed', 'Could not reopen the radio connection.', { cause: error })
           this.update({ phase: 'reconnecting', error: lastError, progress: null })
         }
       }
