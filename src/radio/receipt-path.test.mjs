@@ -53,18 +53,20 @@ function rxPushPayload(snrQuarterDb, rssiByte, headerByte, encodedPathLen, hopBy
   return Uint8Array.of(snrQuarterDb & 0xff, rssiByte & 0xff, headerByte, encodedPathLen, ...hopBytes, ...payloadBytes)
 }
 
-test('leaves direct-text hop hashes unset even when an unrelated recent RX packet matches metadata', async () => {
+test('leaves direct-text and channel-data hop hashes unset without an occurrence identifier', async () => {
   const ownPublicKey = 'ab'.repeat(32)
   const senderPrefix = 'cd0102030405'
+  const slotSecret = secretBytes()
   const correlator = new ReceiptPathCorrelator()
   correlator.setRadio(ownPublicKey)
+  correlator.setChannelSecret(0, slotSecret)
 
   // Unrelated recent flood TXT_MSG (0x09) from the same 1-byte sender hash to this radio with the
   // same 2-hop encoded length, same padded ciphertext length (15-byte body -> 32B), and same SNR (6 dB)
   const unrelatedRecentWire = directWirePayload(0xab, 0xcd, 'Recent message!')
   correlator.recordRxPush(rxPushPayload(24, 190, 0x09, 2, [0xa1, 0xb2], unrelatedRecentWire), 2000)
 
-  const olderQueuedReceipt = await correlator.match(ownPublicKey, {
+  const olderQueuedDirect = await correlator.match(ownPublicKey, {
     kind: 'direct-text',
     senderKeyPrefix: senderPrefix,
     signatureHex: null,
@@ -74,7 +76,22 @@ test('leaves direct-text hop hashes unset even when an unrelated recent RX packe
     pathLength: 2,
     snrDb: 6,
   }, 2005)
-  assert.equal(olderQueuedReceipt, null)
+  assert.equal(olderQueuedDirect, null)
+
+  // Newer identical GRP_DATA (typeCode=6, flood routeCode=1 -> 0x19) sample with the same channel,
+  // dataType, dataHex, pathLength, and SNR must not be attributed to an older queued channel-data receipt
+  const recentDataSample = encryptGroupData(slotSecret, 0x0102, 'deadbeef')
+  correlator.recordRxPush(rxPushPayload(16, 195, 0x19, 2, [0xa1, 0xb2], recentDataSample), 2010)
+
+  const olderQueuedData = await correlator.match(ownPublicKey, {
+    kind: 'channel-data',
+    channelIndex: 0,
+    dataType: 0x0102,
+    dataHex: 'deadbeef',
+    pathLength: 2,
+    snrDb: 4,
+  }, 2015)
+  assert.equal(olderQueuedData, null)
 })
 
 test('correlates authenticated channel packets and rejects ambiguous copies with differing trails', async () => {
@@ -155,7 +172,7 @@ test('correlates authenticated channel packets and rejects ambiguous copies with
     assert.equal(unavailableCandidateSnr, null)
   }
 
-  // 4. Ambiguous copies with differing trails and tied SNR (both channel-text and channel-data) -> null
+  // 4. Ambiguous copies with differing trails and tied SNR -> null
   {
     const correlator = new ReceiptPathCorrelator()
     correlator.setRadio(ownPublicKey)
@@ -174,21 +191,6 @@ test('correlates authenticated channel packets and rejects ambiguous copies with
       snrDb: 5,
     }, 1032)
     assert.equal(tiedText, null)
-
-    // GRP_DATA (typeCode=6, flood routeCode=1 -> (6 << 2) | 1 = 0x19)
-    const dataCiphertext = encryptGroupData(slotSecret, 0x0102, 'deadbeef')
-    correlator.recordRxPush(rxPushPayload(16, 195, 0x19, 1, [0xa1], dataCiphertext), 1040)
-    correlator.recordRxPush(rxPushPayload(16, 195, 0x19, 1, [0xb2], dataCiphertext), 1041)
-
-    const tiedData = await correlator.match(ownPublicKey, {
-      kind: 'channel-data',
-      channelIndex: 0,
-      dataType: 0x0102,
-      dataHex: 'deadbeef',
-      pathLength: 1,
-      snrDb: 4,
-    }, 1042)
-    assert.equal(tiedData, null)
   }
 
   // 5. Duplicate copies that agree on hashWidth and hashes still resolve cleanly, while offline returns null
@@ -285,28 +287,34 @@ test('CompanionSession + MessageSync automatically attach 0x88 hop paths without
     const text = 'Alice: Hello over repeaters!'
     const ts = 1703123456
     const groupPayload = encryptGroupText(secret, ts, text)
+    const dataPayload = encryptGroupData(secret, 0x0102, 'deadbeef')
     const tsBytes = [ts & 255, (ts >> 8) & 255, (ts >> 16) & 255, ts >>> 24]
     queued.push(
       [17, 20, 0, 0, 0, 2, 0, ...tsBytes, ...encode(text)],
       [17, 16, 0, 0, 0, 2, 0, 1, 0, 0, 0, ...encode('Bob: Offline queued')],
+      [27, 16, 0, 0, 0, 2, 0x02, 0x01, 4, 0xde, 0xad, 0xbe, 0xef],
       [10],
     )
     emit([0x88, 20, 195, 0x15, 2, 0xa1, 0xb2, ...groupPayload])
+    emit([0x88, 16, 195, 0x19, 2, 0xa1, 0xb2, ...dataPayload])
     emit([0x83])
 
     for (let i = 0; i < 500; i++) {
-      if ((sync.getSnapshot().data?.messages.length ?? 0) === 2 && !sync.getSnapshot().syncing) break
+      if ((sync.getSnapshot().data?.messages.length ?? 0) === 3 && !sync.getSnapshot().syncing) break
       await new Promise((resolve) => setTimeout(resolve, 2))
     }
 
     const storage = await openRadioStorage(factory)
     try {
       const saved = await storage.read(radioKey)
-      assert.equal(saved.messages.length, 2)
+      assert.equal(saved.messages.length, 3)
       assert.deepEqual(saved.messages[0].receipt.pathHashes, ['a1', 'b2'])
       assert.equal(saved.messages[0].receipt.hashWidth, 1)
       assert.equal(saved.messages[1].receipt.pathHashes, undefined)
       assert.equal(saved.messages[1].receipt.hashWidth, undefined)
+      assert.equal(saved.messages[2].receipt.kind, 'channel-data')
+      assert.equal(saved.messages[2].receipt.pathHashes, undefined)
+      assert.equal(saved.messages[2].receipt.hashWidth, undefined)
     } finally {
       storage.close()
     }

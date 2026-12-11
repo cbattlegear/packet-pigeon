@@ -1,7 +1,7 @@
 import { createChannelCipher } from './channel-observation.ts'
 import type { ChannelCipher } from './channel-observation.ts'
 import type { QueuedMessage } from './protocol.ts'
-import { decodeRxPacket, packetHex } from './rx-packet.ts'
+import { decodeRxPacket } from './rx-packet.ts'
 
 export type MatchedReceiptPath = {
   pathHashes: string[]
@@ -80,7 +80,7 @@ export class ReceiptPathCorrelator {
     const packet = decodeRxPacket(pushPayload)
     if (packet.status !== 'decoded' || !packet.header || !packet.path?.hashes
       || packet.path.hashWidth === null || !packet.payload) return
-    if (packet.header.version !== 1 || (packet.header.typeCode !== 5 && packet.header.typeCode !== 6)) return
+    if (packet.header.version !== 1 || packet.header.typeCode !== 5) return
     if (this.packets.length >= maxBufferedPackets) this.packets.shift()
     this.packets.push({
       receivedAt: now,
@@ -104,43 +104,25 @@ export class ReceiptPathCorrelator {
     now = Date.now(),
   ): Promise<MatchedReceiptPath | null> {
     this.prune(now)
-    if (receipt.kind === 'direct-text') return null
+    if (receipt.kind !== 'channel-text') return null
     const normalizedKey = publicKey.toLowerCase()
     if (!this.packets.length || !this.radioPublicKey || this.radioPublicKey !== normalizedKey) return null
 
-    if (receipt.kind === 'channel-text') {
-      const candidates = this.packets.filter((packet) =>
-        packet.version === 1 && packet.typeCode === 5 && matchesRoute(packet, receipt.pathLength))
-      if (!candidates.length) return null
-      const cipher = await this.getCipher(receipt.channelIndex)
-      if (!cipher) return null
-      const matches: BufferedRxPacket[] = []
-      for (const candidate of candidates) {
-        const plain = await cipher.decrypt(candidate.payload)
-        if (!plain || plain.length < 5) continue
-        const timestamp = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true)
-        const textType = plain[4] >> 2
-        if (timestamp !== receipt.senderTimestamp || textType !== receipt.textType) continue
-        const end = plain.indexOf(0, 5)
-        const text = decoder.decode(plain.subarray(5, end < 0 ? undefined : end))
-        if (text === receipt.text) matches.push(candidate)
-      }
-      return this.consumeChannelMatch(matches, receipt.snrDb)
-    }
-
     const candidates = this.packets.filter((packet) =>
-      packet.version === 1 && packet.typeCode === 6 && matchesRoute(packet, receipt.pathLength))
+      packet.version === 1 && packet.typeCode === 5 && matchesRoute(packet, receipt.pathLength))
     if (!candidates.length) return null
     const cipher = await this.getCipher(receipt.channelIndex)
     if (!cipher) return null
     const matches: BufferedRxPacket[] = []
     for (const candidate of candidates) {
       const plain = await cipher.decrypt(candidate.payload)
-      if (!plain || plain.length < 3) continue
-      const dataType = plain[0] | (plain[1] << 8)
-      const dataLen = plain[2]
-      if (dataType !== receipt.dataType || 3 + dataLen > plain.length) continue
-      if (packetHex(plain.subarray(3, 3 + dataLen)) === receipt.dataHex) matches.push(candidate)
+      if (!plain || plain.length < 5) continue
+      const timestamp = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true)
+      const textType = plain[4] >> 2
+      if (timestamp !== receipt.senderTimestamp || textType !== receipt.textType) continue
+      const end = plain.indexOf(0, 5)
+      const text = decoder.decode(plain.subarray(5, end < 0 ? undefined : end))
+      if (text === receipt.text) matches.push(candidate)
     }
     return this.consumeChannelMatch(matches, receipt.snrDb)
   }
