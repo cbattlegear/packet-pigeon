@@ -193,6 +193,7 @@ export class CompanionSession {
   }
 
   private readonly recordSleepWake = (timestamp = this.now()) => {
+    if (this.connection?.kind !== 'usb') return
     this.lastSleepWakeAt = timestamp
     const doc = (globalThis as { document?: { visibilityState?: string } }).document
     if (doc?.visibilityState === 'hidden') {
@@ -202,6 +203,7 @@ export class CompanionSession {
 
   private checkSleepMonitor() {
     const current = this.now()
+    if (this.connection?.kind !== 'usb') return current
     if (this.sleepMonitorExpectedAt !== undefined && current - this.sleepMonitorExpectedAt >= this.sleepOvershootMs) {
       this.sleepMonitorExpectedAt = current + sleepCheckIntervalMs
       this.recordSleepWake(current)
@@ -210,16 +212,21 @@ export class CompanionSession {
   }
 
   private isPostSleepRecovery() {
+    if (this.connection?.kind !== 'usb') return false
     const current = this.checkSleepMonitor()
     return this.lastSleepWakeAt !== undefined && current - this.lastSleepWakeAt <= this.postSleepRecoveryWindowMs
   }
 
   private startSleepMonitor() {
-    if (this.#sleepMonitorTimer !== undefined) return
+    if (this.connection?.kind !== 'usb' || this.#sleepMonitorTimer !== undefined) return
     const schedule = () => {
       this.sleepMonitorExpectedAt = this.now() + sleepCheckIntervalMs
       const timer = setTimeout(() => {
         this.#sleepMonitorTimer = undefined
+        if (this.connection?.kind !== 'usb') {
+          this.stopSleepMonitor()
+          return
+        }
         this.checkSleepMonitor()
         if (this.attempt || this.#retryTimer || this.#retainedUsb) schedule()
       }, sleepCheckIntervalMs)
@@ -229,6 +236,7 @@ export class CompanionSession {
     schedule()
 
     const onForeground = () => {
+      if (this.connection?.kind !== 'usb') return
       const current = this.checkSleepMonitor()
       const doc = (globalThis as { document?: { visibilityState?: string } }).document
       if (this.wakeDetectedWhileHidden && doc?.visibilityState !== 'hidden') {
@@ -284,7 +292,8 @@ export class CompanionSession {
     const scopePending = attempt.scopePending
     if (scopePending) error = scopeRecoveryError(error)
     this.attempt = undefined
-    const canRecoverPostSleep = !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
+    const canRecoverPostSleep = this.connection?.kind === 'usb'
+      && !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
       && (error.code === 'timeout' || error.code === 'protocol')
       && this.isPostSleepRecovery()
     const canReconnect = !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
@@ -470,19 +479,20 @@ export class CompanionSession {
       return null
     }
     try {
+      const usb = connection.kind === 'usb'
       attempt.link = new SerialLink(
         port,
         this.timeoutMs,
         (frame) => this.onPush(attempt, frame),
         (error) => this.fail(attempt, error),
         connection.kind,
-        {
+        usb ? {
           now: this.now,
           sleepOvershootMs: this.sleepOvershootMs,
           onSleepWake: this.recordSleepWake,
-        },
+        } : undefined,
       )
-      this.startSleepMonitor()
+      if (usb) this.startSleepMonitor()
       return attempt.link
     } catch (error) {
       await this.closePort(port)
@@ -1827,9 +1837,9 @@ export class CompanionSession {
   }
 
   private async initialize(attempt: Attempt, link: SerialLink) {
-    const framed = framedTransport(this.snapshot.transport)
+    const usb = this.snapshot.transport === 'usb'
     const deviceQuery = Uint8Array.of(Command.deviceQuery, 3)
-    const capabilities = framed
+    const capabilities = usb
       ? await link.probe(deviceQuery, (frame) => {
           if ((frame[0] === Response.error || frame[0] === Response.disabled) && frame.length <= 2) {
             expectResponse(frame, Response.deviceInfo)
@@ -1851,7 +1861,7 @@ export class CompanionSession {
     start.set(appName, 8)
     let ignoredPreSelf = 0
     const device = await link.request(start, (frame) => {
-      if (framed && ignoredPreSelf < 16 && (
+      if (usb && ignoredPreSelf < 16 && (
         frame[0] === Response.deviceInfo || (frame[0] === Response.ok && frame.length === 1)
       )) {
         ignoredPreSelf++

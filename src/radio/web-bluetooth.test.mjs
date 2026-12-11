@@ -634,3 +634,105 @@ test('cleans up missing services and keeps shared ownership if setup cleanup fai
   assert.equal(usb.getSnapshot().error.code, 'ownership')
   assert.deepEqual(radio.writes, [])
 })
+
+test('Bluetooth timer overshoots do not extend deadlines or auto-reconnect on timeout or protocol errors', async () => {
+  let currentNow = 1_000
+  const timeoutRadio = fixture()
+  const timeoutLocks = ownership()
+  const timeoutSession = new CompanionSession({
+    bluetoothEnvironment: timeoutRadio.environment,
+    locks: timeoutLocks,
+    timeoutMs: 30,
+    handshakeTimeoutMs: 200,
+    handshakeRetryDelays: [10, 10],
+    retryDelays: [10, 10],
+    now: () => currentNow,
+    sleepOvershootMs: 1_000,
+    postSleepRecoveryWindowMs: 60_000,
+  })
+  const observedPhases = []
+  timeoutSession.subscribe(() => observedPhases.push(timeoutSession.getSnapshot().phase))
+
+  await timeoutSession.connectBluetooth()
+  assert.equal(timeoutSession.getSnapshot().phase, 'ready')
+  const radioKey = timeoutSession.getSnapshot().device.publicKey
+
+  // Advance clock across sleep-overshoot threshold while a command is in flight:
+  // Bluetooth must fail on the first 35ms timeout deadline (not extended to 70ms) and must not reconnect.
+  timeoutRadio.state.noiseReply = null
+  const pendingTimeout = timeoutSession.noiseFloor(radioKey)
+  currentNow += 30_000
+  const lateReply = globalThis.setTimeout(() => {
+    if (timeoutRadio.state.connected) {
+      timeoutRadio.notify(Uint8Array.of(24, 1, 0xf6, 0xff, ...new Uint8Array(10)))
+    }
+  }, 50)
+  try {
+    await assert.rejects(pendingTimeout, { code: 'timeout' })
+  } finally {
+    clearTimeout(lateReply)
+  }
+  await until(timeoutSession, ({ phase }) => phase === 'error')
+  assert.equal(timeoutSession.getSnapshot().error.code, 'timeout')
+  assert.equal(observedPhases.includes('reconnecting'), false)
+  assert.equal(timeoutRadio.state.connects, 1)
+  assert.equal(timeoutRadio.state.closes, 1)
+  assert.equal(timeoutLocks.held, false)
+
+  // Unexpected 0x00 response after a timer overshoot also fails directly without reconnecting.
+  const protocolRadio = fixture()
+  const protocolLocks = ownership()
+  const protocolSession = new CompanionSession({
+    bluetoothEnvironment: protocolRadio.environment,
+    locks: protocolLocks,
+    timeoutMs: 40,
+    retryDelays: [10, 10],
+    now: () => currentNow,
+    sleepOvershootMs: 1_000,
+    postSleepRecoveryWindowMs: 60_000,
+  })
+  const protocolPhases = []
+  protocolSession.subscribe(() => protocolPhases.push(protocolSession.getSnapshot().phase))
+
+  await protocolSession.connectBluetooth()
+  currentNow += 30_000
+  protocolRadio.state.noiseReply = [0]
+  await assert.rejects(protocolSession.noiseFloor(radioKey), { code: 'protocol' })
+  await until(protocolSession, ({ phase }) => phase === 'error')
+  assert.equal(protocolSession.getSnapshot().error.code, 'protocol')
+  assert.equal(protocolPhases.includes('reconnecting'), false)
+  assert.equal(protocolRadio.state.connects, 1)
+  assert.equal(protocolRadio.state.closes, 1)
+  assert.equal(protocolLocks.held, false)
+
+  // Non-USB handshake remains single-shot on deviceQuery rather than multi-probing.
+  const stalledHandshake = fixture()
+  const originalRequestDevice = stalledHandshake.environment.bluetooth.requestDevice
+  stalledHandshake.environment.bluetooth.requestDevice = async (options) => {
+    const chosen = await originalRequestDevice(options)
+    const service = await chosen.gatt.getPrimaryService(meshCoreBluetooth.service)
+    const rx = await service.getCharacteristic(meshCoreBluetooth.receive)
+    rx.writeValueWithResponse = async (bytes) => {
+      stalledHandshake.writes.push({ bytes: Array.from(bytes), method: 'with' })
+    }
+    chosen.gatt.getPrimaryService = async () => ({
+      async getCharacteristic(uuid) {
+        if (uuid === meshCoreBluetooth.receive) return rx
+        return service.getCharacteristic(uuid)
+      },
+    })
+    return chosen
+  }
+  const singleShotSession = new CompanionSession({
+    bluetoothEnvironment: stalledHandshake.environment,
+    locks: ownership(),
+    timeoutMs: 25,
+    handshakeTimeoutMs: 200,
+    handshakeRetryDelays: [10, 10],
+  })
+  await singleShotSession.connectBluetooth()
+  assert.equal(singleShotSession.getSnapshot().phase, 'error')
+  assert.equal(singleShotSession.getSnapshot().error.code, 'timeout')
+  assert.deepEqual(stalledHandshake.writes.map(({ bytes }) => bytes), [[22, 3]])
+})
+

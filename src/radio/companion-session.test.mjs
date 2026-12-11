@@ -3858,6 +3858,20 @@ test('post-sleep wall-clock jumps extend in-flight deadlines and recover timeout
   assert.equal(await session.noiseFloor(radioKey), -15)
   assert.equal(opens, 1)
   assert.equal(closes, 0)
+
+  // 4. Non-USB SerialLink ('lan') does not extend request deadlines across timer overshoots.
+  let lanWakeCalls = 0
+  const lanPort = new FixturePort(() => {})
+  const lanLink = new SerialLink(lanPort, 25, () => {}, () => {}, 'lan', {
+    now: () => currentNow,
+    sleepOvershootMs: 1_000,
+    onSleepWake: () => { lanWakeCalls++ },
+  })
+  const lanRequest = lanLink.request(Uint8Array.of(22, 3), () => undefined)
+  currentNow += 30_000
+  await assert.rejects(lanRequest, { code: 'timeout' })
+  assert.equal(lanWakeCalls, 0)
+  await lanLink.close()
 })
 
 test('USB reconnect retries reuse an open port across handshake timeouts without resetting the node and close cleanly on failure or cancel', async () => {

@@ -171,13 +171,15 @@ export class SerialLink {
       const deadline = () => {
         expectedFireAt = this.now() + this.timeoutMs
         return setTimeout(() => {
-          const current = this.now()
-          if (current - expectedFireAt >= this.sleepOvershootMs) {
-            this.onSleepWake?.(current)
-            if (!extendedAfterSleep) {
-              extendedAfterSleep = true
-              timer = deadline()
-              return
+          if (this.transport === 'usb') {
+            const current = this.now()
+            if (current - expectedFireAt >= this.sleepOvershootMs) {
+              this.onSleepWake?.(current)
+              if (!extendedAfterSleep) {
+                extendedAfterSleep = true
+                timer = deadline()
+                return
+              }
             }
           }
           // A late reply cannot be distinguished from the next command's reply.
@@ -278,16 +280,18 @@ export class SerialLink {
       const armDeadline = (durationMs: number) => {
         expectedDeadlineFireAt = this.now() + durationMs
         return setTimeout(() => {
-          const current = this.now()
-          if (current - expectedDeadlineFireAt >= this.sleepOvershootMs) {
-            this.onSleepWake?.(current)
-            if (!extendedAfterSleep) {
-              extendedAfterSleep = true
-              attemptIndex = 0
-              deadlineAt = current + windowMs
-              deadlineTimer = armDeadline(windowMs)
-              if (!writingProbe && !result) writeProbe()
-              return
+          if (this.transport === 'usb') {
+            const current = this.now()
+            if (current - expectedDeadlineFireAt >= this.sleepOvershootMs) {
+              this.onSleepWake?.(current)
+              if (!extendedAfterSleep) {
+                extendedAfterSleep = true
+                attemptIndex = 0
+                deadlineAt = current + windowMs
+                deadlineTimer = armDeadline(windowMs)
+                if (!writingProbe && !result) writeProbe()
+                return
+              }
             }
           }
           this.fail(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
