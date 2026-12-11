@@ -147,13 +147,15 @@ and, when enabled, their reported path lengths and signal readings, including
 receipts hidden by the filter. This is not a heard-repeat count: the radio may
 not queue every copy.
 When path details are enabled, received messages show their hop count or
-direct-route label, and messages received while connected automatically match
-recent raw RX packets to attach the traversed repeater hashes. Select a
-message's path—or choose **Show route on map** from its actions or **Message
-details**—to view the route on the Map when hop or endpoint coordinates are
-known, or to inspect the hop list. Receipts queued while disconnected retain
-only the encoded hop count and path-hash width, which alone do not identify a
-route or prove a repeat.
+direct-route label, and channel messages received while connected automatically
+authenticate and match recent raw RX packets to attach unambiguous traversed
+repeater hashes. Direct-message hop hashes are not inferred from encrypted RX
+logs, though direct and zero-hop DMs still map endpoint-to-endpoint when both
+positions are known. Select a message's path—or choose **Show route on map**
+from its actions or **Message details**—to view the route on the Map when
+route coordinates are known, or to inspect path details. Receipts without a
+matched hop list retain only the encoded hop count and path-hash width, which
+alone do not identify a route or prove a repeat.
 
 For live, best-effort repeat and path details, connect a radio and select
 **Observe channel packets** in a channel conversation. The app reads and

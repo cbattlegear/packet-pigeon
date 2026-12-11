@@ -28,6 +28,21 @@ function encryptGroupText(secret, senderTimestamp, text, flags = 0) {
   return Uint8Array.from(Buffer.concat([Buffer.of(channelHash), mac, encrypted]))
 }
 
+function encryptGroupData(secret, dataType, dataHex) {
+  const key = Buffer.from(secret)
+  const blob = Buffer.from(dataHex, 'hex')
+  const plain = Buffer.alloc(Math.ceil((3 + blob.length) / 16) * 16)
+  plain.writeUInt16LE(dataType, 0)
+  plain[2] = blob.length
+  blob.copy(plain, 3)
+  const cipher = createCipheriv('aes-128-ecb', key, null)
+  cipher.setAutoPadding(false)
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()])
+  const mac = createHmac('sha256', key).update(encrypted).digest().subarray(0, 2)
+  const channelHash = createHash('sha256').update(key).digest()[0]
+  return Uint8Array.from(Buffer.concat([Buffer.of(channelHash), mac, encrypted]))
+}
+
 function directWirePayload(destHash, srcHash, text, signatureBytes = 0) {
   const plainLen = 4 + 1 + signatureBytes + Buffer.byteLength(text, 'utf8')
   const cipherLen = Math.ceil(Math.max(1, plainLen) / 16) * 16
@@ -38,101 +53,175 @@ function rxPushPayload(snrQuarterDb, rssiByte, headerByte, encodedPathLen, hopBy
   return Uint8Array.of(snrQuarterDb & 0xff, rssiByte & 0xff, headerByte, encodedPathLen, ...hopBytes, ...payloadBytes)
 }
 
-test('correlates channel flood, direct flood, and direct-routed packets while rejecting ambiguous DM ties', async () => {
+test('leaves direct-text hop hashes unset even when an unrelated recent RX packet matches metadata', async () => {
   const ownPublicKey = 'ab'.repeat(32)
   const senderPrefix = 'cd0102030405'
   const correlator = new ReceiptPathCorrelator()
   correlator.setRadio(ownPublicKey)
-  const slotSecret = secretBytes()
-  correlator.setChannelSecret(0, slotSecret)
 
-  const channelCiphertext = encryptGroupText(slotSecret, 1700000100, 'Alice: Hello mesh!')
-  // Flood (routeCode=1), GRP_TXT (typeCode=5), version=1 (bits 6..7 = 0) -> (5 << 2) | 1 = 0x15; 2 hops of 2-byte hashes -> 0x42
-  correlator.recordRxPush(rxPushPayload(24, 190, 0x15, 0x42, [0xbc, 0x01, 0xbc, 0x02], channelCiphertext), 1000)
-  correlator.recordRxPush(rxPushPayload(12, 200, 0x15, 0x41, [0xbc, 0x99], channelCiphertext), 1005)
+  // Unrelated recent flood TXT_MSG (0x09) from the same 1-byte sender hash to this radio with the
+  // same 2-hop encoded length, same padded ciphertext length (15-byte body -> 32B), and same SNR (6 dB)
+  const unrelatedRecentWire = directWirePayload(0xab, 0xcd, 'Recent message!')
+  correlator.recordRxPush(rxPushPayload(24, 190, 0x09, 2, [0xa1, 0xb2], unrelatedRecentWire), 2000)
 
-  const firstMatch = await correlator.match(ownPublicKey, {
-    kind: 'channel-text',
-    channelIndex: 0,
-    senderTimestamp: 1700000100,
-    textType: 0,
-    text: 'Alice: Hello mesh!',
-    pathLength: 0x42,
-    snrDb: 6,
-  }, undefined, 1006)
-  assert.deepEqual(firstMatch, { pathHashes: ['bc01', 'bc02'], hashWidth: 2 })
-
-  const secondMatch = await correlator.match(ownPublicKey, {
-    kind: 'channel-text',
-    channelIndex: 0,
-    senderTimestamp: 1700000100,
-    textType: 0,
-    text: 'Alice: Hello mesh!',
-    pathLength: 0x41,
-    snrDb: 3,
-  }, undefined, 1007)
-  assert.deepEqual(secondMatch, { pathHashes: ['bc99'], hashWidth: 2 })
-
-  // Direct flood (routeCode=1), TXT_MSG (typeCode=2), version=1 -> (2 << 2) | 1 = 0x09
-  const dmBody = directWirePayload(0xab, 0xcd, 'Ping over 3 hops')
-  correlator.recordRxPush(rxPushPayload(16, 195, 0x09, 3, [0xa1, 0xb2, 0xc3], dmBody), 1010)
-  correlator.recordRxPush(rxPushPayload(28, 185, 0x09, 3, [0xd4, 0xe5, 0xf6], dmBody), 1011)
-
-  // Exact SNR match disambiguates same-length flood DMs
-  const dmMatch = await correlator.match(ownPublicKey, {
+  const olderQueuedReceipt = await correlator.match(ownPublicKey, {
     kind: 'direct-text',
     senderKeyPrefix: senderPrefix,
     signatureHex: null,
     textType: 0,
-    senderTimestamp: 1700000200,
-    text: 'Ping over 3 hops',
-    pathLength: 3,
-    snrDb: 7,
-  }, undefined, 1012)
-  assert.deepEqual(dmMatch, { pathHashes: ['d4', 'e5', 'f6'], hashWidth: 1 })
-
-  // Ambiguous DM tie with identical SNR and different paths returns null instead of guessing
-  const tiedBody = directWirePayload(0xab, 0xef, 'Same length tie')
-  correlator.recordRxPush(rxPushPayload(20, 190, 0x09, 1, [0x11], tiedBody), 1020)
-  correlator.recordRxPush(rxPushPayload(20, 190, 0x09, 1, [0x22], tiedBody), 1021)
-  const ambiguous = await correlator.match(ownPublicKey, {
-    kind: 'direct-text',
-    senderKeyPrefix: 'ef0102030405',
-    signatureHex: null,
-    textType: 0,
-    senderTimestamp: 1700000300,
-    text: 'Same length tie',
-    pathLength: 1,
-    snrDb: 5,
-  }, undefined, 1022)
-  assert.equal(ambiguous, null)
-
-  // Direct-routed DM (routeCode=2 -> 0x0a, 0 remaining hops on arrival, receipt.pathLength = 0xff)
-  const directRoutedBody = directWirePayload(0xab, 0xcd, 'Direct route')
-  correlator.recordRxPush(rxPushPayload(32, 180, 0x0a, 0, [], directRoutedBody), 1030)
-  const directRouted = await correlator.match(ownPublicKey, {
-    kind: 'direct-text',
-    senderKeyPrefix: senderPrefix,
-    signatureHex: null,
-    textType: 0,
-    senderTimestamp: 1700000400,
-    text: 'Direct route',
-    pathLength: 0xff,
-    snrDb: 8,
-  }, undefined, 1031)
-  assert.deepEqual(directRouted, { pathHashes: [], hashWidth: 1 })
-
-  // Offline-queued fallback without any matching 0x88 packet returns null
-  const offline = await correlator.match(ownPublicKey, {
-    kind: 'channel-text',
-    channelIndex: 0,
-    senderTimestamp: 1700000999,
-    textType: 0,
-    text: 'Bob: queued offline',
+    senderTimestamp: 1700000001,
+    text: 'Earlier message',
     pathLength: 2,
-    snrDb: null,
-  }, undefined, 1032)
-  assert.equal(offline, null)
+    snrDb: 6,
+  }, 2005)
+  assert.equal(olderQueuedReceipt, null)
+})
+
+test('correlates authenticated channel packets and rejects ambiguous copies with differing trails', async () => {
+  const ownPublicKey = 'ab'.repeat(32)
+  const slotSecret = secretBytes()
+
+  // 1. Distinct pathLength / distinct SNR resolves exact trail
+  {
+    const correlator = new ReceiptPathCorrelator()
+    correlator.setRadio(ownPublicKey)
+    correlator.setChannelSecret(0, slotSecret)
+    const ciphertext = encryptGroupText(slotSecret, 1700000100, 'Alice: Hello mesh!')
+    correlator.recordRxPush(rxPushPayload(24, 190, 0x15, 0x42, [0xbc, 0x01, 0xbc, 0x02], ciphertext), 1000)
+    correlator.recordRxPush(rxPushPayload(12, 200, 0x15, 0x42, [0xde, 0x03, 0xde, 0x04], ciphertext), 1005)
+
+    const secondCopy = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000100,
+      textType: 0,
+      text: 'Alice: Hello mesh!',
+      pathLength: 0x42,
+      snrDb: 3,
+    }, 1006)
+    assert.deepEqual(secondCopy, { pathHashes: ['de03', 'de04'], hashWidth: 2 })
+
+    const firstCopy = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000100,
+      textType: 0,
+      text: 'Alice: Hello mesh!',
+      pathLength: 0x42,
+      snrDb: 6,
+    }, 1007)
+    assert.deepEqual(firstCopy, { pathHashes: ['bc01', 'bc02'], hashWidth: 2 })
+  }
+
+  // 2. Ambiguous copies with differing trails and absent receipt SNR (non-V3 channel receipt) -> null
+  {
+    const correlator = new ReceiptPathCorrelator()
+    correlator.setRadio(ownPublicKey)
+    correlator.setChannelSecret(0, slotSecret)
+    const ciphertext = encryptGroupText(slotSecret, 1700000200, 'Alice: Two trails')
+    correlator.recordRxPush(rxPushPayload(24, 190, 0x15, 2, [0xa1, 0xb2], ciphertext), 1010)
+    correlator.recordRxPush(rxPushPayload(12, 200, 0x15, 2, [0xc3, 0xd4], ciphertext), 1011)
+
+    const absentSnr = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000200,
+      textType: 0,
+      text: 'Alice: Two trails',
+      pathLength: 2,
+      snrDb: null,
+    }, 1012)
+    assert.equal(absentSnr, null)
+  }
+
+  // 3. Ambiguous copies with differing trails when SNR is unavailable on one candidate -> null
+  {
+    const correlator = new ReceiptPathCorrelator()
+    correlator.setRadio(ownPublicKey)
+    correlator.setChannelSecret(0, slotSecret)
+    const ciphertext = encryptGroupText(slotSecret, 1700000300, 'Alice: Missing candidate SNR')
+    correlator.recordRxPush(rxPushPayload(24, 190, 0x15, 2, [0xa1, 0xb2], ciphertext), 1020)
+    correlator.recordRxPush(rxPushPayload(0, 200, 0x15, 2, [0xc3, 0xd4], ciphertext), 1021, { snrDb: null })
+
+    const unavailableCandidateSnr = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000300,
+      textType: 0,
+      text: 'Alice: Missing candidate SNR',
+      pathLength: 2,
+      snrDb: 6,
+    }, 1022)
+    assert.equal(unavailableCandidateSnr, null)
+  }
+
+  // 4. Ambiguous copies with differing trails and tied SNR (both channel-text and channel-data) -> null
+  {
+    const correlator = new ReceiptPathCorrelator()
+    correlator.setRadio(ownPublicKey)
+    correlator.setChannelSecret(0, slotSecret)
+    const ciphertext = encryptGroupText(slotSecret, 1700000400, 'Alice: Tied SNR')
+    correlator.recordRxPush(rxPushPayload(20, 190, 0x15, 2, [0xa1, 0xb2], ciphertext), 1030)
+    correlator.recordRxPush(rxPushPayload(20, 192, 0x15, 2, [0xc3, 0xd4], ciphertext), 1031)
+
+    const tiedText = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000400,
+      textType: 0,
+      text: 'Alice: Tied SNR',
+      pathLength: 2,
+      snrDb: 5,
+    }, 1032)
+    assert.equal(tiedText, null)
+
+    // GRP_DATA (typeCode=6, flood routeCode=1 -> (6 << 2) | 1 = 0x19)
+    const dataCiphertext = encryptGroupData(slotSecret, 0x0102, 'deadbeef')
+    correlator.recordRxPush(rxPushPayload(16, 195, 0x19, 1, [0xa1], dataCiphertext), 1040)
+    correlator.recordRxPush(rxPushPayload(16, 195, 0x19, 1, [0xb2], dataCiphertext), 1041)
+
+    const tiedData = await correlator.match(ownPublicKey, {
+      kind: 'channel-data',
+      channelIndex: 0,
+      dataType: 0x0102,
+      dataHex: 'deadbeef',
+      pathLength: 1,
+      snrDb: 4,
+    }, 1042)
+    assert.equal(tiedData, null)
+  }
+
+  // 5. Duplicate copies that agree on hashWidth and hashes still resolve cleanly, while offline returns null
+  {
+    const correlator = new ReceiptPathCorrelator()
+    correlator.setRadio(ownPublicKey)
+    correlator.setChannelSecret(0, slotSecret)
+    const ciphertext = encryptGroupText(slotSecret, 1700000500, 'Alice: Same trail')
+    correlator.recordRxPush(rxPushPayload(20, 190, 0x15, 2, [0xa1, 0xb2], ciphertext), 1050)
+    correlator.recordRxPush(rxPushPayload(20, 192, 0x15, 2, [0xa1, 0xb2], ciphertext), 1051)
+
+    const agreed = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000500,
+      textType: 0,
+      text: 'Alice: Same trail',
+      pathLength: 2,
+      snrDb: null,
+    }, 1052)
+    assert.deepEqual(agreed, { pathHashes: ['a1', 'b2'], hashWidth: 1 })
+
+    const offline = await correlator.match(ownPublicKey, {
+      kind: 'channel-text',
+      channelIndex: 0,
+      senderTimestamp: 1700000999,
+      textType: 0,
+      text: 'Bob: queued offline',
+      pathLength: 2,
+      snrDb: null,
+    }, 1053)
+    assert.equal(offline, null)
+  }
 })
 
 test('CompanionSession + MessageSync automatically attach 0x88 hop paths without exposing channel secrets and clear state on disconnect', async () => {

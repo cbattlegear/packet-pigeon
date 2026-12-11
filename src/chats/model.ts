@@ -331,6 +331,7 @@ export function buildMessageRoutePath(
 
   const positionedCount = points.filter((point) => mapPosition(point.position)).length
   const hasHopHashes = (receipt.pathHashes?.length ?? 0) > 0
-  const mappable = hasOnPathMap && positionedCount >= 1 && (hasHopHashes || positionedCount >= 2)
+  const missingFloodHops = !hasHopHashes && (receiptHopCount(receipt.pathLength) ?? 0) > 0
+  const mappable = hasOnPathMap && positionedCount >= 1 && !missingFloodHops && (hasHopHashes || positionedCount >= 2)
   return { path: { title, points }, mappable }
 }

@@ -14,7 +14,6 @@ type MessageSource = {
   matchQueuedReceiptPath?(
     publicKey: string,
     receipt: QueuedMessage,
-    rawFrameLength?: number,
   ): Promise<MatchedReceiptPath | null>
 }
 
@@ -264,13 +263,9 @@ export class MessageSync {
         }
         if (this.pendingReceipt.message.receipt && this.source.matchQueuedReceiptPath) {
           try {
-            const rawFrameLength = this.pendingReceipt.message.rawHex
-              ? this.pendingReceipt.message.rawHex.length / 2
-              : undefined
             const matched = await this.source.matchQueuedReceiptPath(
               key,
               this.pendingReceipt.message.receipt,
-              rawFrameLength,
             )
             if (matched && this.pendingReceipt?.message.receipt) {
               this.pendingReceipt.message = {

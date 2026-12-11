@@ -2251,9 +2251,8 @@ export class CompanionSession {
   readonly matchQueuedReceiptPath = (
     publicKey: string,
     receipt: QueuedMessage,
-    rawFrameLength?: number,
   ): Promise<MatchedReceiptPath | null> =>
-    this.#receiptPaths.match(publicKey, receipt, rawFrameLength, this.now())
+    this.#receiptPaths.match(publicKey, receipt, this.now())
 
   private onPush(attempt: Attempt, frame: Uint8Array) {
     if (this.attempt !== attempt) return

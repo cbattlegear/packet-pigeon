@@ -266,6 +266,12 @@ test('formats compact receipt path labels and builds mappable end-to-end routes'
   assert.equal(directZeroHop.mappable, true)
   assert.deepEqual(directZeroHop.path.points.map(({ label }) => label), ['Alice', 'Base Radio'])
 
+  const multiHopWithoutHashes = buildMessageRoutePath({
+    ...received,
+    receipt: { ...receipt, pathLength: 2 },
+  }, 'Alice', nodes, selfNode, true)
+  assert.equal(multiHopWithoutHashes.mappable, false)
+
   const unpositioned = buildMessageRoutePath({
     ...received,
     receipt: { ...receipt, senderKeyPrefix: 'deadbeef0000', pathLength: 1, pathHashes: ['f9'], hashWidth: 1 },

@@ -20,15 +20,17 @@ type BufferedRxPacket = {
 
 const maxBufferedPackets = 64
 const packetTtlMs = 120_000
-const maxCompanionFrameSize = 172
-const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-function matchesRoute(packet: BufferedRxPacket, pathLength: number, directText = false) {
+function matchesRoute(packet: BufferedRxPacket, pathLength: number) {
   if (pathLength === 0xff) {
-    return (packet.routeCode === 2 || packet.routeCode === 3) && (!directText || packet.path.count === 0)
+    return packet.routeCode === 2 || packet.routeCode === 3
   }
   return (packet.routeCode === 0 || packet.routeCode === 1) && packet.path.encoded === pathLength
+}
+
+function pathKey(packet: BufferedRxPacket) {
+  return `${packet.path.hashWidth}:${packet.path.hashes.join(',')}`
 }
 
 export class ReceiptPathCorrelator {
@@ -73,11 +75,12 @@ export class ReceiptPathCorrelator {
     }
   }
 
-  recordRxPush(pushPayload: Uint8Array, now = Date.now()) {
+  recordRxPush(pushPayload: Uint8Array, now = Date.now(), options?: { snrDb?: number | null }) {
     this.prune(now)
     const packet = decodeRxPacket(pushPayload)
     if (packet.status !== 'decoded' || !packet.header || !packet.path?.hashes
       || packet.path.hashWidth === null || !packet.payload) return
+    if (packet.header.version !== 1 || (packet.header.typeCode !== 5 && packet.header.typeCode !== 6)) return
     if (this.packets.length >= maxBufferedPackets) this.packets.shift()
     this.packets.push({
       receivedAt: now,
@@ -91,17 +94,17 @@ export class ReceiptPathCorrelator {
         hashes: [...packet.path.hashes],
       },
       payload: packet.payload,
-      snrDb: packet.snrDb,
+      snrDb: options?.snrDb !== undefined ? options.snrDb : packet.snrDb,
     })
   }
 
   async match(
     publicKey: string,
     receipt: QueuedMessage,
-    rawFrameLength?: number,
     now = Date.now(),
   ): Promise<MatchedReceiptPath | null> {
     this.prune(now)
+    if (receipt.kind === 'direct-text') return null
     const normalizedKey = publicKey.toLowerCase()
     if (!this.packets.length || !this.radioPublicKey || this.radioPublicKey !== normalizedKey) return null
 
@@ -125,64 +128,34 @@ export class ReceiptPathCorrelator {
       return this.consumeChannelMatch(matches, receipt.snrDb)
     }
 
-    if (receipt.kind === 'channel-data') {
-      const candidates = this.packets.filter((packet) =>
-        packet.version === 1 && packet.typeCode === 6 && matchesRoute(packet, receipt.pathLength))
-      if (!candidates.length) return null
-      const cipher = await this.getCipher(receipt.channelIndex)
-      if (!cipher) return null
-      const matches: BufferedRxPacket[] = []
-      for (const candidate of candidates) {
-        const plain = await cipher.decrypt(candidate.payload)
-        if (!plain || plain.length < 3) continue
-        const dataType = plain[0] | (plain[1] << 8)
-        const dataLen = plain[2]
-        if (dataType !== receipt.dataType || 3 + dataLen > plain.length) continue
-        if (packetHex(plain.subarray(3, 3 + dataLen)) === receipt.dataHex) matches.push(candidate)
-      }
-      return this.consumeChannelMatch(matches, receipt.snrDb)
-    }
-
-    const ownHash = parseInt(normalizedKey.slice(0, 2), 16)
-    const senderHash = parseInt(receipt.senderKeyPrefix.slice(0, 2), 16)
-    if (Number.isNaN(ownHash) || Number.isNaN(senderHash)) return null
-    const plainLength = 4 + 1 + (receipt.signatureHex ? 4 : 0) + encoder.encode(receipt.text).length
-    const expectedPayloadLength = 4 + Math.ceil(Math.max(1, plainLength) / 16) * 16
-    const truncated = rawFrameLength !== undefined && rawFrameLength >= maxCompanionFrameSize
-
-    let candidates = this.packets.filter((packet) =>
-      packet.version === 1
-      && packet.typeCode === 2
-      && packet.payload.length >= 20
-      && (packet.payload.length - 4) % 16 === 0
-      && packet.payload[0] === ownHash
-      && packet.payload[1] === senderHash
-      && matchesRoute(packet, receipt.pathLength, true)
-      && (truncated
-        ? packet.payload.length >= expectedPayloadLength
-        : packet.payload.length === expectedPayloadLength))
+    const candidates = this.packets.filter((packet) =>
+      packet.version === 1 && packet.typeCode === 6 && matchesRoute(packet, receipt.pathLength))
     if (!candidates.length) return null
-
-    if (receipt.snrDb !== null) {
-      const exactSnr = candidates.filter((candidate) => candidate.snrDb !== null && candidate.snrDb === receipt.snrDb)
-      if (exactSnr.length) candidates = exactSnr
+    const cipher = await this.getCipher(receipt.channelIndex)
+    if (!cipher) return null
+    const matches: BufferedRxPacket[] = []
+    for (const candidate of candidates) {
+      const plain = await cipher.decrypt(candidate.payload)
+      if (!plain || plain.length < 3) continue
+      const dataType = plain[0] | (plain[1] << 8)
+      const dataLen = plain[2]
+      if (dataType !== receipt.dataType || 3 + dataLen > plain.length) continue
+      if (packetHex(plain.subarray(3, 3 + dataLen)) === receipt.dataHex) matches.push(candidate)
     }
-
-    const chosen = candidates[0]
-    const chosenKey = `${chosen.path.hashWidth}:${chosen.path.hashes.join(',')}`
-    if (candidates.some((candidate) => `${candidate.path.hashWidth}:${candidate.path.hashes.join(',')}` !== chosenKey)) {
-      return null
-    }
-    this.consumePacket(chosen)
-    return { pathHashes: [...chosen.path.hashes], hashWidth: chosen.path.hashWidth }
+    return this.consumeChannelMatch(matches, receipt.snrDb)
   }
 
   private consumeChannelMatch(matches: BufferedRxPacket[], snrDb: number | null): MatchedReceiptPath | null {
     if (!matches.length) return null
-    const exactSnr = snrDb !== null
-      ? matches.find((candidate) => candidate.snrDb !== null && candidate.snrDb === snrDb)
-      : undefined
-    const chosen = exactSnr ?? matches[0]
+    const compatible = snrDb === null
+      ? matches
+      : matches.filter((candidate) => candidate.snrDb === null || candidate.snrDb === snrDb)
+    if (!compatible.length) return null
+    const chosen = compatible[0]
+    const chosenKey = pathKey(chosen)
+    if (compatible.some((candidate) => pathKey(candidate) !== chosenKey)) {
+      return null
+    }
     this.consumePacket(chosen)
     return { pathHashes: [...chosen.path.hashes], hashWidth: chosen.path.hashWidth }
   }

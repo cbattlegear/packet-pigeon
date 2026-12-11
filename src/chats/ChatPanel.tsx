@@ -1235,7 +1235,7 @@ function MessageDetails({ message, conversationTitle, matches, correlation, disp
         ? <PathDetails title="Message path" width={receipt.hashWidth} hashes={receipt.pathHashes}
             nodes={pathNodes} mapRoute={routeInfo?.path} onMap={onPathMap} />
         : (receiptHopCount(receipt.pathLength) ?? 0) > 0
-          && <p className="chat-meta">Hop list unavailable (received while disconnected).</p>}
+          && <p className="chat-meta">Hop list unavailable (not included in radio receipt).</p>}
     </>}
     {preferences.regionMetadata && message.region && <p>Region {message.region}</p>}
     {outgoing && <p>{deliveryLabel(outgoing)}
