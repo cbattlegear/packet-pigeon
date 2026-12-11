@@ -7,8 +7,6 @@ import { decodeContactPath, pathUnknown } from '../radio/contact-path.ts'
 import type { ContactEntry } from './model.ts'
 import { contactPosition } from './model.ts'
 import { RepeaterCli } from './RepeaterCli.tsx'
-import { RepeaterCredentialStorage } from './RepeaterCredentialStorage.tsx'
-import { browserRepeaterCredentialVault } from '../radio/repeater-credentials.ts'
 import type { RepeaterMessageSync } from './RepeaterCli.tsx'
 import { mapPosition } from '../map/nodes.ts'
 import { resolvePath } from '../paths/model.ts'
@@ -130,7 +128,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
     if (body.current) body.current.scrollTop = 0
   }
 
-  async function run(operation: 'login' | 'resume' | 'vault' | 'status', secret = '', remember = false) {
+  async function run(operation: 'login' | 'resume' | 'status', secret = '', remember = false) {
     if (blocked) return
     const controller = new AbortController()
     request.current = controller
@@ -150,10 +148,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
       const currentRoute = { pathLength: details.pathLength, pathHex: details.pathHex }
       const result = operation === 'resume'
         ? await session.resumeRepeater(radioKey, contact.publicKey, currentRoute, controller.signal)
-        : operation === 'vault'
-          ? await session.manageRepeater(radioKey, contact.publicKey, currentRoute, 'login',
-            await browserRepeaterCredentialVault().unlock(radioKey, contact.publicKey, secret, controller.signal), controller.signal)
-          : await session.manageRepeater(radioKey, contact.publicKey, currentRoute, operation, secret, controller.signal, remember)
+        : await session.manageRepeater(radioKey, contact.publicKey, currentRoute, operation, secret, controller.signal, remember)
       if (operation !== 'status' && 'role' in result) {
         if ('rememberError' in result && result.rememberError) setError(result.rememberError)
         setEditingLogin(false)
@@ -303,8 +298,6 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
               onClick={() => { if (password.current) password.current.value = ''; void run('resume') }}>Log in with remembered password</button>
             <button type="button" disabled={forgetting} onClick={() => void forgetPassword()}>Forget remembered password</button>
           </div>}
-          <RepeaterCredentialStorage radioKey={radioKey} contactKey={contact.publicKey} disabled={blocked}
-            onUnlock={(phrase) => { if (password.current) password.current.value = ''; void run('vault', phrase) }} />
           <details className="repeater-help">
             <summary>Sign-in help</summary>
             <p>Leave the password blank to try existing access or passwordless guest access. A remembered password is saved in this browser.</p>

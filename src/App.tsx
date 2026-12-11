@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CompanionSession, detectLanBridge, getWebBluetoothSupport, getWebSerialSupport } from './radio/index.ts'
-import { framedTransport, transportName } from './radio/transport.ts'
+import { transportName } from './radio/transport.ts'
 import { SessionCache } from './integration/session-cache.ts'
 import { MessageSync } from './integration/message-sync.ts'
 import { DirectMessages } from './integration/direct-messages.ts'
@@ -388,7 +388,7 @@ function App() {
 
       <main className="main-content" id="main-content" tabIndex={-1}>
         {(snapshot.error || retention.error || retention.removed > 0
-          || cacheStatus.error || messageStatus.error || messageStatus.pending || directStatus.error
+          || cacheStatus.error || messageStatus.error || messageStatus.saveFailed || directStatus.error
           || directStatus.cacheLoad.state === 'error' || notificationError) && (
           <div className="notices">
             {retention.error && <p role="alert">Channel retention could not finish: {retention.error} Check the radio cache and channel settings, then reload to retry.</p>}
@@ -412,7 +412,7 @@ function App() {
                 }}>Retry chat cache</button>}
               </div>
             )}
-            {messageStatus.pending && (
+            {messageStatus.saveFailed && (
               <div role="alert">
                 <p>A received message is not saved. Keep this page open and retry saving. Radio ownership stays reserved until the receipt is saved.</p>
                 <button type="button" disabled={messageStatus.syncing} onClick={() => void messageSync.sync()}>Retry saving</button>
@@ -532,7 +532,7 @@ function App() {
             <div className="section-pane">
               <div className="pane-heading"><h1>Discovery</h1></div>
               <DiscoveryPanel view={discovery} entries={adverts} radioContacts={radioContacts}
-                connected={discoveryConnected} ready={snapshot.phase === 'ready'} framed={framedTransport(snapshot.transport)}
+                connected={discoveryConnected} ready={snapshot.phase === 'ready'}
                 active={activeSection === 'Discovery'} firmware={snapshot.device?.capabilities.firmwareProtocolVersion ?? 0}
                 mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
                 pending={cacheStatus.pending}

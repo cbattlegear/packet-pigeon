@@ -30,19 +30,22 @@ async function waitFor(predicate) {
   assert.fail('Timed out waiting for packet processing')
 }
 
-test('captures USB observations and clears them when the radio changes', async () => {
-  const source = fixture()
-  const observer = new ChannelObservations(source.source)
-  await observer.start('radio', { index: 0, name: 'Public' }, [])
-  assert.equal(observer.getSnapshot().phase, 'active')
-  source.push()
-  await waitFor(() => observer.getSnapshot().entries.length === 1)
-  assert.equal(observer.getSnapshot().entries[0].text, 'Alice: Hello mesh!')
-  source.change({ phase: 'reconnecting' })
-  assert.equal(observer.getSnapshot().phase, 'error')
-  assert.deepEqual(observer.getSnapshot().entries, [])
-  source.push()
-  assert.deepEqual(observer.getSnapshot().entries, [])
+test('captures observations over USB and Bluetooth and clears them when the radio changes', async () => {
+  for (const transport of ['usb', 'bluetooth']) {
+    const source = fixture()
+    source.change({ transport })
+    const observer = new ChannelObservations(source.source)
+    await observer.start('radio', { index: 0, name: 'Public' }, [])
+    assert.equal(observer.getSnapshot().phase, 'active')
+    source.push()
+    await waitFor(() => observer.getSnapshot().entries.length === 1)
+    assert.equal(observer.getSnapshot().entries[0].text, 'Alice: Hello mesh!')
+    source.change({ phase: 'reconnecting' })
+    assert.equal(observer.getSnapshot().phase, 'error')
+    assert.deepEqual(observer.getSnapshot().entries, [])
+    source.push()
+    assert.deepEqual(observer.getSnapshot().entries, [])
+  }
 })
 
 test('stale key reads are cleared and cannot restart observation', async () => {
@@ -60,13 +63,13 @@ test('stale key reads are cleared and cannot restart observation', async () => {
   assert.deepEqual(observer.getSnapshot().entries, [])
 })
 
-test('rejects Bluetooth and reports key-read failures without capturing', async () => {
+test('rejects unready or unrefreshed channels and reports key-read failures without capturing', async () => {
   const source = fixture(async () => { throw new Error('Key read failed') })
   const observer = new ChannelObservations(source.source)
-  source.change({ transport: 'bluetooth' })
+  source.change({ phase: 'idle', transport: null })
   await observer.start('radio', { index: 0, name: 'Public' }, [])
-  assert.match(observer.getSnapshot().error, /USB/)
-  source.change({ transport: 'usb' })
+  assert.equal(observer.getSnapshot().error, 'Connect the selected radio and refresh its channels before observing.')
+  source.change({ phase: 'ready', transport: 'bluetooth' })
   await observer.start('radio', { index: 0, name: 'Public' }, [])
   assert.match(observer.getSnapshot().error, /Key read failed/)
 })

@@ -19,7 +19,6 @@ import type { DirectSendReceipt } from './direct-message.ts'
 import { browserBluetoothEnvironment, chooseBluetoothDevice, openBluetoothPort } from './web-bluetooth.ts'
 import type { CompanionBluetoothDevice, WebBluetoothEnvironment } from './web-bluetooth.ts'
 import { getLanCompanionUrl } from './lan-bridge.ts'
-import { framedTransport } from './transport.ts'
 import type { CompanionTransport } from './transport.ts'
 import {
   readAdvertPath, readAutoAddPolicy, readNoiseFloor, requestRepeaterDetails, scanNearby, sendNearbyRequest, writeAutoAddPolicy,
@@ -1056,12 +1055,7 @@ export class CompanionSession {
   }
 
   readonly advertPath = (radioKey: string, contactKey: string) => (
-    this.runRadioCommand(radioKey, (link) => {
-      if (!framedTransport(this.snapshot.transport)) {
-        throw new CompanionError('unsupported-transport', 'Connect over USB or the local network to read an advert path from the radio.')
-      }
-      return readAdvertPath(link, contactKey)
-    })
+    this.runRadioCommand(radioKey, (link) => readAdvertPath(link, contactKey))
   )
 
   readonly getAutoAdd = (radioKey: string) => (
@@ -1307,7 +1301,6 @@ export class CompanionSession {
     const key = contactPublicKey(contactKey)
     let clockAdvanced = false
     await this.changeContacts(radioKey, async (link) => {
-      if (!framedTransport(this.snapshot.transport)) throw new Error('Connect over USB or the local network to edit radio paths or permissions.')
       const { frame, since } = await readContactForEdit(link, key)
       if (this.attempt?.link !== link || this.snapshot.phase !== 'ready') throw new Error('The radio disconnected before the edit.')
       await writeContactCommand(link, edit(frame))
@@ -1408,7 +1401,6 @@ export class CompanionSession {
     const hashes = parseTracePath(text, width)
     signal.throwIfAborted()
     return this.runRadioCommand(radioKey, async (link) => {
-      if (!framedTransport(this.snapshot.transport)) throw new Error('Connect over USB or the local network to trace a multi-hop path.')
       const version = this.snapshot.device?.capabilities.firmwareProtocolVersion ?? 0
       if (!contactPingWidth(version, width)) throw new Error('This firmware does not support that trace hash width.')
       const abort = new AbortController()

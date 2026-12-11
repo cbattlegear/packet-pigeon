@@ -5,7 +5,6 @@ import { mapPosition, roles } from '../map/nodes.ts'
 import type { Coordinates, NodeRole } from '../map/nodes.ts'
 import { distanceBetween } from '../map/terrain.ts'
 import type { CompanionSnapshot } from '../radio/index.ts'
-import { framedTransport } from '../radio/transport.ts'
 import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import type { CachedRadio, ContactPreferenceEdit, RadioData, RadioKey, StoredContact } from '../storage/index.ts'
 import { contactEntries, contactPosition, contactRole, contactRoute, roleLabel, visibleContacts } from './model.ts'
@@ -177,7 +176,6 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
           messageSync={messageSync}
           canWrite={liveKey === radioKey && snapshot.phase === 'ready'}
           firmware={lastSessionKey === radioKey ? snapshot.device?.capabilities.firmwareProtocolVersion ?? 0 : 0}
-          framed={framedTransport(snapshot.transport)}
           radioBusy={messageSyncing || messageSending}
           active={active}
           savePreference={savePreference}
@@ -202,7 +200,6 @@ type BrowserProps = {
   messageSync: RepeaterMessageSync
   canWrite: boolean
   firmware: number
-  framed: boolean
   radioBusy: boolean
   active: boolean
   savePreference: (radioKey: RadioKey, change: ContactPreferenceEdit) => Promise<void>
@@ -212,7 +209,7 @@ type BrowserProps = {
   additionalPathNodes: readonly PathNode[]
 }
 
-function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImport, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, framed, radioBusy, active, savePreference, onMap, onShare,
+function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImport, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, radioBusy, active, savePreference, onMap, onShare,
   onPathMap, additionalPathNodes }: BrowserProps) {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<NodeRole | 'all'>('all')
@@ -451,7 +448,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
                 radioKey={radioKey} contactKey={detail.publicKey} ready={canWrite} firmware={firmware} radioBusy={busy || radioBusy}
                 label={detail.details?.type === 4 ? 'Sensor telemetry' : undefined} />}
               {detail.details && <ContactRadioActions key={detail.publicKey} session={session}
-                contact={detail} contacts={entries} radioKey={radioKey} ready={canWrite} framed={framed}
+                contact={detail} contacts={entries} radioKey={radioKey} ready={canWrite}
                 firmware={firmware} busy={busy || radioBusy} onMap={onPathMap} additionalPathNodes={additionalPathNodes} />}
             </>} />
         </div>

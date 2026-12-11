@@ -55,19 +55,17 @@ Open **Diagnostics** and start capture with a connected companion radio.
 Capture listens to the radio's RX-log pushes without issuing commands. It
 keeps the newest 500 entries for one radio in the current tab, including
 while you use other sections. Stop capture to pause it or clear the log.
-Bluetooth notifications can be incomplete, including when the header looks valid.
 
 Filter by type, route, or decode status. Select a packet to inspect the
 browser receipt time, MeshCore packet hash, path, signal data, and known header
 and payload fields. Raw bytes are available in the selected packet's details.
-For USB channel-text packets with complete-looking encrypted payloads, details
+For channel-text packets with complete-looking encrypted payloads, details
 also show captured observations with identical payload bytes and their paths
 and transport codes, including observations hidden by filters. Flood paths
 show traversed hops; direct paths show the remaining route. Equal bytes
 can represent separate transmissions, not confirmed repeats or delivery;
 capture can miss packets and these observations cannot be reliably linked to
-queued messages or named regions. Bluetooth packets are excluded because they
-may be truncated.
+queued messages or named regions.
 Copy and export use the filtered list and omit raw bytes, payloads, node and
 channel identifiers, path hashes, transport codes, and packet hashes.
 
@@ -83,16 +81,16 @@ match more than one queued receipt.
 From **Diagnostics → Path tracing**, enter a route or append known repeaters.
 From **Map**, select repeaters, add them in order, and choose **Review map
 trace**. The final repeater must be audible directly. Confirm that before
-sending. Tracing requires USB or a local network connection and uses 1-, 2-, or
+sending. Tracing works over USB, Bluetooth, or a local network connection and uses 1-, 2-, or
 4-byte hashes, depending on
 firmware. A reply shows SNR per hop, return SNR, and the elapsed time. Stop
 waiting or reset the trace locally. The app never retransmits automatically.
 
 ## Discovered adverts
 
-Open **Discovery** from Contacts or the **More** menu. Use USB to record live adverts
-and look up paths in the radio's local cache. Bluetooth notifications can split
-a firmware frame, so Bluetooth uses saved discovery history. Search and filter
+Open **Discovery** from Contacts or the **More** menu. Connect a radio over USB,
+Bluetooth, or the local network to record live adverts and look up paths in the
+radio's local cache. Search and filter
 by role, path hash width, or whether a node is already a contact. The firmware
 looks up paths by a public-key prefix. Packet Pigeon skips known collisions.
 
@@ -109,8 +107,8 @@ passive adverts and local cache lookups, not active mesh requests.
 The live noise-floor monitor starts only when requested and polls local radio
 statistics every two seconds over USB, Bluetooth, or the local network on
 companion protocol v8 or
-newer. It does not transmit a mesh request. Bluetooth notifications can be
-split or dropped; malformed or missing replies stop polling. Stop polling or
+newer. It does not transmit a mesh request. Malformed or missing replies stop
+polling. Stop polling or
 leave Discovery to prevent further reads; a read already in flight must finish
 or time out.
 
@@ -121,9 +119,6 @@ not respond, and discovery replies are unsigned; names are local contact or
 advert matches, not verified identities. Scan results are temporary and the
 scan does not add contacts. Stop waiting or leave Discovery to stop listening;
 a transmission already sent cannot be recalled.
-Bluetooth may split or drop replies, and truncated region or owner information
-can appear complete; larger writes may also be rejected. Use USB for more
-reliable results.
 
 Select a saved repeater, even without scanning, or a nearby repeater to explicitly
 request its regions or owner details. Each button sends a separate direct mesh

@@ -405,7 +405,7 @@
 }
 
 .contact-workspace .repeater-panel-footer button:not(:disabled):hover { background: var(--hover-surface); color: var(--ink); }
-.repeater-signin, .repeater-login-form, .repeater-credential-form { display: grid; gap: 12px; }
+.repeater-signin, .repeater-login-form { display: grid; gap: 12px; }
 .repeater-signin { max-width: 25rem; }
 .repeater-login-form > button { width: 100%; }
 .repeater-login-form .repeater-remember {
@@ -418,10 +418,7 @@
 
 .repeater-remember input { width: 1rem; height: 1rem; margin: 0; }
 .repeater-remembered { display: flex; flex-wrap: wrap; gap: 8px; }
-.repeater-credentials { border-top: 1px solid var(--border); padding-top: 8px; }
-.repeater-credentials > summary, .repeater-help > summary { padding: 6px 0; font-size: 0.875rem; }
-.repeater-credentials > summary span { margin-inline-start: 8px; color: var(--success); font-weight: 400; }
-.repeater-credential-form { margin-block: 8px; }
+.repeater-help > summary { padding: 6px 0; font-size: 0.875rem; }
 .repeater-help { color: var(--muted); font-size: 0.875rem; }
 .repeater-help p { max-width: 68ch; }
 .repeater-pane [role='alert'] { color: var(--error); }

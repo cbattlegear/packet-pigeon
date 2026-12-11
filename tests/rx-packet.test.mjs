@@ -50,14 +50,14 @@ test('redacted reports exclude payloads, route identifiers, packet hashes and ra
   const report = redactedDiagnostics([{ id: 1, time: 1_000, transport: 'bluetooth', packet }])
   assert.deepEqual(JSON.parse(report).packets, [{
     direction: 'RX', receivedAt: '1970-01-01T00:00:01.000Z', transport: 'bluetooth',
-    possiblyTruncated: true, type: 'Channel text', route: 'Flood with transport codes',
+    type: 'Channel text', route: 'Flood with transport codes',
     payloadVersion: 1, wireBytes: packet.wire.length, payloadBytes: 23,
     pathHashWidth: 2, hops: 1, snrDb: 10, rssiDbm: -86, status: 'decoded',
   }])
-  assert.doesNotMatch(report, /contents|transportCodes|wireHex|adbe|1234|hashes|fingerprint/)
+  assert.doesNotMatch(report, /contents|transportCodes|wireHex|adbe|1234|hashes|fingerprint|possiblyTruncated/)
 })
 
-test('matches only complete USB channel packets by exact encrypted bytes, preserving distinct paths', () => {
+test('matches complete channel packets across transports by exact encrypted bytes, preserving distinct paths', () => {
   const payload = [0x12, 0x34, 0x56, ...new Uint8Array(16).fill(0xa5)]
   const capture = (id, route, path, body = payload, transport = 'usb') => ({
     id, time: id, transport,
@@ -70,7 +70,7 @@ test('matches only complete USB channel packets by exact encrypted bytes, preser
   const bluetooth = capture(4, 0x15, [1], payload, 'bluetooth')
   const truncated = capture(5, 0x15, [1], payload.slice(0, -1))
   const entries = [first, second, different, bluetooth, truncated]
-  assert.deepEqual(matchingChannelObservations(first, entries).map(({ id }) => id), [1, 2])
-  assert.deepEqual(matchingChannelObservations(bluetooth, entries), [])
+  assert.deepEqual(matchingChannelObservations(first, entries).map(({ id }) => id), [1, 2, 4])
+  assert.deepEqual(matchingChannelObservations(bluetooth, entries).map(({ id }) => id), [1, 2, 4])
   assert.deepEqual(matchingChannelObservations(truncated, entries), [])
 })

@@ -132,8 +132,6 @@ export function RxInspector({ snapshot, session, prefs, locale, pathNodes, mapPa
           : currentKey ? 'Capture stopped.' : 'Connect a radio to capture received packets.'}</p>
       {buffer && currentKey && buffer.key !== currentKey &&
         <p>The log belongs to a previous radio. Starting a capture on the current radio replaces it.</p>}
-      {(snapshot.transport === 'bluetooth' || entries.some(({ transport }) => transport === 'bluetooth')) &&
-        <p>Bluetooth notifications may be incomplete. A truncated packet can look valid. Use USB to check packet bytes.</p>}
       <p>Copy and export include the filtered rows with lengths, route and signal data. They omit raw bytes, payloads and identifiers.</p>
       {notice && <p role={clipboardError ? 'alert' : 'status'}>{notice}</p>}
     </div>
@@ -241,7 +239,7 @@ function PacketDetails({ entry, observations, format, nodes, onMap, close, copyR
       width={packet.path.hashWidth} hashes={packet.path.hashes} nodes={nodes} onMap={onMap} /> : null}
     {observations.length > 0 && <div>
       <h4>Matching encrypted channel-packet observations: {observations.length}</h4>
-      <p>These USB packets have identical encrypted payload bytes in this capture. They may be separate transmissions,
+      <p>These captured packets have identical encrypted payload bytes in this capture. They may be separate transmissions,
         not delivery confirmations. Missing packets are not evidence of no repeats; they cannot be reliably linked to a queued message.</p>
       <ul aria-label="Matching channel packet paths">{observations.map(({ id, time: observedAt, packet: observed }) => <li key={id}>
         <time dateTime={new Date(observedAt).toISOString()}>{format(new Date(observedAt))}</time>

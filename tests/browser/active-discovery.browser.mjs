@@ -173,7 +173,7 @@ test('active discovery sends only chosen requests and stops listening on navigat
     [22, 1, 4, 10, 4, 30, 57, 55, 30, 57, 4, 30, 57, 30, 57, 30, 57, 55, 30, 57])
 })
 
-test('Bluetooth discovery is opt-in and explains incomplete replies', async (t) => {
+test('Bluetooth discovery records live adverts, loads advert paths, and requests repeater regions', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -191,6 +191,7 @@ test('Bluetooth discovery is opt-in and explains incomplete replies', async (t) 
       tx.value = new DataView(frame.buffer)
       tx.dispatchEvent(new Event('characteristicvaluechanged'))
     }
+    window.emitBlePush = emit
     const rx = {
       properties: { write: true },
       async writeValueWithResponse(bytes) {
@@ -199,6 +200,7 @@ test('Bluetooth discovery is opt-in and explains incomplete replies', async (t) 
         else if (bytes[0] === 1) emit([5, 1, 0, 0, ...new Uint8Array(32).fill(0xab), ...new Uint8Array(22), ...new TextEncoder().encode('Fixture')])
         else if (bytes[0] === 4) { emit([2, 0, 0, 0, 0]); emit([4, 0, 0, 0, 0]) }
         else if (bytes[0] === 10) emit([10])
+        else if (bytes[0] === 42) emit([22, 8, 0, 0, 0, 0x41, 0xaa, 0xbb])
         else if (bytes[0] === 55) {
           emit([0x8e, 0xf8, 0x9c, 0, 0x92, 0xec, ...bytes.slice(3, 7), ...new Uint8Array(32).fill(0xcd)])
           emit([0])
@@ -226,11 +228,23 @@ test('Bluetooth discovery is opt-in and explains incomplete replies', async (t) 
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect Bluetooth' }).click()
   const send = page.getByRole('button', { name: 'Send nearby discovery' })
-  await send.waitFor({ state: 'visible' })
-  await page.getByText(/Bluetooth may split or drop replies/).waitFor()
-  assert(await send.isEnabled())
   await page.waitForFunction(() => window.commands.some(([code]) => code === 10))
+  await send.waitFor({ state: 'visible' })
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll('button'))
+    .find((button) => button.textContent === 'Send nearby discovery')?.disabled)
+  assert.equal(await page.getByText(/Bluetooth may split or drop replies|USB or the local network/).count(), 0)
+  assert(await send.isEnabled())
   assert.deepEqual((await page.evaluate(() => window.commands)).map(([code]) => code), [22, 1, 4, 10])
+  await page.evaluate(() => {
+    const advert = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0xef), 2, 0, 0xff, ...new Uint8Array(112))
+    advert.set(new TextEncoder().encode('BLE Relay'), 100)
+    window.emitBlePush(advert)
+  })
+  const discovered = page.getByRole('list', { name: 'Discovered adverts' }).getByRole('button', { name: /BLE Relay/ })
+  await discovered.waitFor()
+  await discovered.click()
+  await page.getByRole('button', { name: 'Load advert path' }).click()
+  await page.getByText('Loaded 1 paths from the radio cache.').waitFor()
   await send.click()
   await page.getByText(/Listening for up to 20 seconds/).waitFor()
   await page.getByRole('button', { name: /Node cdcdcdcd/ }).click()
@@ -239,5 +253,5 @@ test('Bluetooth discovery is opt-in and explains incomplete replies', async (t) 
   page.once('dialog', (dialog) => dialog.accept())
   await page.getByRole('button', { name: 'Request regions' }).click()
   await page.getByText('local', { exact: true }).waitFor()
-  assert.deepEqual((await page.evaluate(() => window.commands)).map(([code]) => code), [22, 1, 4, 10, 55, 30, 57])
+  assert.deepEqual((await page.evaluate(() => window.commands)).map(([code]) => code), [22, 1, 4, 10, 42, 55, 30, 57])
 })

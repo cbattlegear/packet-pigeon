@@ -286,15 +286,6 @@
   gap: 6px;
 }
 
-.chat-sync-limits {
-  font-size: 0.8125rem;
-}
-
-.chat-sync-limits summary {
-  color: var(--muted);
-  cursor: pointer;
-}
-
 .chat-pane-container {
   display: flex;
   flex-direction: column;

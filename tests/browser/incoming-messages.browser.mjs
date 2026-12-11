@@ -41,17 +41,63 @@ for (const transport of ['usb', 'bluetooth']) {
         let connected = false
         let heldEmpty
         let heldReceipt
+        let heldSave
         let holdFirstReceipt = true
         let holdEmpty = false
+        let alertVisible = false
         const queue = []
-        const fixture = window.receiveFixture = { sends: 0, connects: 0, events: [], emptyHeld: false, receiptHeld: false }
+        const fixture = window.receiveFixture = {
+          sends: 0, connects: 0, events: [], emptyHeld: false, receiptHeld: false,
+          saveHeld: false, holdSaveText: null, noticeCount: 0, unsavedAlertTransitions: [],
+        }
+        const recordNotices = () => {
+          const notices = document.querySelector('.notices')
+          if (notices) fixture.noticeCount++
+          const visible = Boolean(notices?.textContent?.includes('A received message is not saved.'))
+          if (visible !== alertVisible) {
+            alertVisible = visible
+            fixture.unsavedAlertTransitions.push(visible ? 'shown' : 'hidden')
+          }
+        }
+        window.addEventListener('DOMContentLoaded', () => {
+          recordNotices()
+          new MutationObserver(recordNotices).observe(document.documentElement, {
+            childList: true, subtree: true, characterData: true,
+          })
+        })
+        const oncompleteDescriptor = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete')
+        const holdTransactionCompletion = (transaction) => {
+          fixture.holdSaveText = null
+          let handler = oncompleteDescriptor.get.call(transaction)
+          Object.defineProperty(transaction, 'oncomplete', {
+            configurable: true,
+            get: () => handler,
+            set(next) { handler = next },
+          })
+          oncompleteDescriptor.set.call(transaction, (event) => {
+            fixture.saveHeld = true
+            heldSave = () => handler?.call(transaction, event)
+          })
+        }
         const put = IDBObjectStore.prototype.put
         IDBObjectStore.prototype.put = function (value, ...args) {
           if (fixture.failSave && this.name === 'radios'
             && value.messages?.some((message) => message.text === 'deferred pong')) {
             throw new DOMException('Receipt storage is full', 'QuotaExceededError')
           }
-          return put.call(this, value, ...args)
+          const request = put.call(this, value, ...args)
+          if (fixture.holdSaveText && this.name === 'radios'
+            && value.messages?.some((message) => message.text === fixture.holdSaveText)) {
+            holdTransactionCompletion(this.transaction)
+          }
+          return request
+        }
+        fixture.finishSave = () => {
+          if (!heldSave) throw new Error('No receipt save is held')
+          const resume = heldSave
+          heldSave = undefined
+          fixture.saveHeld = false
+          resume()
         }
         const emit = (bytes) => {
           if (transport === 'usb') incoming.enqueue(Uint8Array.of(0x3e, bytes.length, 0, ...bytes))
@@ -197,7 +243,18 @@ for (const transport of ['usb', 'bluetooth']) {
         await page.waitForTimeout(100)
         await page.evaluate(() => window.receiveFixture.deliver())
       }
-      await deliver()
+      if (transport === 'usb' && notificationOrder === 'after-ack') {
+        await page.evaluate(() => { window.receiveFixture.holdSaveText = 'pong 1' })
+        await deliver()
+        await page.waitForFunction(() => window.receiveFixture.saveHeld)
+        await page.getByRole('status', { name: 'Sync status' }).filter({ hasText: 'messages: 0 saved' }).waitFor()
+        assert.equal(await page.locator('.notices').count(), 0)
+        assert.equal(await page.getByText(/A received message is not saved/).count(), 0)
+        await page.waitForTimeout(30)
+        await page.evaluate(() => window.receiveFixture.finishSave())
+      } else {
+        await deliver()
+      }
       await page.waitForFunction(() => window.receiveFixture.emptyHeld)
       const savedPongs = await page.evaluate(async () => {
         const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
@@ -242,6 +299,7 @@ for (const transport of ['usb', 'bluetooth']) {
       assert.equal(await page.evaluate(() => window.receiveFixture.sends), 1)
       await page.evaluate(() => window.receiveFixture.finishQueue())
       await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => window.receiveFixture.noticeCount), 0)
 
       await page.evaluate(() => window.receiveFixture.disconnect())
       await page.waitForFunction(() => window.receiveFixture.connects === 2)
@@ -251,6 +309,7 @@ for (const transport of ['usb', 'bluetooth']) {
       assert.equal(await page.evaluate(() => window.receiveFixture.sends), 1)
       await page.evaluate(() => window.receiveFixture.finishQueue())
       await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), [])
       if (transport === 'usb' && notificationOrder === 'after-ack') {
         const otherKey = 'cd'.repeat(32)
         await page.evaluate(async (otherKey) => {
@@ -268,16 +327,28 @@ for (const transport of ['usb', 'bluetooth']) {
         }, otherKey)
         await deliver()
         await page.getByRole('button', { name: 'Retry saving', exact: true }).waitFor()
+        await page.getByText(/A received message is not saved/).waitFor()
+        assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), ['shown'])
         assert.equal(await pane.getByText('deferred pong', { exact: true }).count(), 0)
         await page.getByText(/Could not save radio data/).waitFor()
         await disconnect()
         const selectedRadio = page.getByRole('combobox', { name: /Cached radio/ })
         await selectedRadio.selectOption(otherKey)
         await page.getByText('Other radio message', { exact: true }).last().waitFor()
-        await page.evaluate(() => { window.receiveFixture.failSave = false })
+        await page.evaluate(() => {
+          window.receiveFixture.failSave = false
+          window.receiveFixture.holdSaveText = 'deferred pong'
+        })
         await page.getByRole('region', { name: 'Conversation with Other companion' })
           .getByRole('button', { name: 'Retry saving', exact: true }).click()
+        await page.waitForFunction(() => window.receiveFixture.saveHeld)
+        assert.equal(await page.locator('.notices').getByText(/A received message is not saved/).count(), 1)
+        assert.equal(await page.locator('.notices').getByRole('button', { name: 'Retry saving', exact: true }).isDisabled(), true)
+        assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), ['shown'])
+        await page.evaluate(() => window.receiveFixture.finishSave())
         await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+        assert.equal(await page.getByText(/A received message is not saved/).count(), 0)
+        assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), ['shown', 'hidden'])
         assert.equal(await selectedRadio.inputValue(), otherKey)
         assert.equal(await page.getByText('deferred pong', { exact: true }).count(), 0)
         await selectedRadio.selectOption('ab'.repeat(32))

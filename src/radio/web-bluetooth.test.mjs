@@ -40,14 +40,15 @@ function fixture({
   const state = {
     chooses: 0, enumerations: 0, connects: 0, closes: 0, subscriptions: 0, connected: false,
     identity: 0xab, missingService: false, rejectSubscription: false, rejectClose: false, rejectConnects: 0,
-    dequeued: 0, pathLength: 0, pathBytes: [], protocolVersion: 14,
+    dequeued: 0, flags: 0, pathLength: 0xff, pathBytes: [], lastModifiedAt: 0, clock: 100, protocolVersion: 14,
     noiseReply: [24, 1, 0x85, 0xff, ...new Uint8Array(10)],
   }
   const contactFrame = () => {
-    const contact = Uint8Array.of(3, ...new Uint8Array(32).fill(0xbc), directMessaging ? 1 : 2, 0,
-      activeDiscovery ? state.pathLength : 0xff, ...new Uint8Array(112))
+    const contact = Uint8Array.of(3, ...new Uint8Array(32).fill(0xbc), directMessaging ? 1 : 2, state.flags,
+      activeDiscovery && state.pathLength === 0xff ? 0 : state.pathLength, ...new Uint8Array(112))
     contact.set(state.pathBytes, 36)
     contact.set(encode('Fixture repeater'), 100)
+    new DataView(contact.buffer).setUint32(144, state.lastModifiedAt, true)
     return contact
   }
   const notify = (frame) => {
@@ -75,8 +76,25 @@ function fixture({
       notify(Uint8Array.of(2, 1, 0, 0, 0))
       notify(contactFrame())
       notify(Uint8Array.of(4, 0, 0, 0, 0))
-    } else if (command[0] === 30 && activeDiscovery) {
+    } else if (command[0] === 5) {
+      const reply = Uint8Array.of(9, 0, 0, 0, 0)
+      new DataView(reply.buffer).setUint32(1, state.clock++, true)
+      notify(reply)
+    } else if (command[0] === 9) {
+      state.flags = command[34]
+      state.pathLength = command[35]
+      state.pathBytes = [...command.slice(36, 100)]
+      state.lastModifiedAt = state.clock - 1
+      notify(Uint8Array.of(0))
+    } else if (command[0] === 30) {
       notify(command[1] === 0xbc ? contactFrame() : Uint8Array.of(1, 2))
+    } else if (command[0] === 36) {
+      const tag = command.slice(1, 5)
+      const hashes = command.slice(10)
+      notify(Uint8Array.of(6, 0, ...tag, 80, 0, 0, 0))
+      notify(Uint8Array.of(0x89, 0, hashes.length, command[9], ...tag, 0, 0, 0, 0, ...hashes, 12, 32))
+    } else if (command[0] === 42) {
+      notify(Uint8Array.of(22, 8, 0, 0, 0, 0x42, 0x11, 0x22, 0x33, 0x44))
     } else if (command[0] === 55 && activeDiscovery) {
       notify(Uint8Array.of(0x8e, 0xf8, 0x9c, 0, 0x92, 0xec, ...command.slice(3, 7), ...new Uint8Array(8).fill(0xbc)))
       notify(Uint8Array.of(0x8e, 0xf8, 0x9c, 0, 0x92, 0xec, ...command.slice(3, 7), ...new Uint8Array(32).fill(0xbc)))
@@ -567,29 +585,70 @@ test('reports a dropped oversized Bluetooth response without draining another re
   }
 })
 
-test('ignores split Bluetooth adverts even when a continuation looks like a complete advert', async () => {
+test('caches complete Bluetooth adverts, ignores malformed split fragments, and reads advert paths', async () => {
   const radio = fixture()
   const factory = new IDBFactory()
   const storage = await openRadioStorage(factory)
   const radioKey = radioKeyFromPublicKey('ab'.repeat(32))
-  const saved = { publicKey: 'ef'.repeat(32), name: 'Previously observed on USB', heardAt: 1 }
+  const saved = { publicKey: 'ef'.repeat(32), name: 'Previously observed', heardAt: 1 }
   const session = new CompanionSession({ bluetoothEnvironment: radio.environment, locks: ownership() })
   const cache = new SessionCache(session, async () => storage)
   try {
     await storage.update(radioKey, { discovery: { upsert: [saved] } })
     await session.connectBluetooth()
     const advert = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0x91), 2, 0, 0xff, ...new Uint8Array(112))
-    advert[115] = 0x80
+    advert.set(encode('BLE relay'), 100)
+    advert[115] = 0x8a
     radio.notify(advert.slice(0, 115))
     radio.notify(advert.slice(115))
+    radio.notify(Uint8Array.of(0x80, ...new Uint8Array(20).fill(0x92)))
     await setTimeout(0)
     for (let index = 0; cache.getSnapshot().pending && index < 100; index++) await setTimeout(2)
     assert.deepEqual((await storage.read(radioKey)).discoveries, [saved])
-    await assert.rejects(session.advertPath(radioKey, saved.publicKey), { code: 'unsupported-transport' })
-    assert(!radio.writes.some(({ bytes }) => bytes[0] === 42))
+
+    const complete = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0x91), 2, 0, 0xff, ...new Uint8Array(112))
+    complete.set(encode('BLE relay'), 100)
+    radio.notify(complete)
+    radio.notify(Uint8Array.of(0x80, ...new Uint8Array(32).fill(0x92)))
+    await setTimeout(0)
+    for (let index = 0; cache.getSnapshot().pending && index < 100; index++) await setTimeout(2)
+    assert.deepEqual(
+      (await storage.read(radioKey)).discoveries
+        .map(({ publicKey, name }) => ({ publicKey, name }))
+        .sort((a, b) => a.publicKey.localeCompare(b.publicKey)),
+      [
+        { publicKey: '91'.repeat(32), name: 'BLE relay' },
+        { publicKey: '92'.repeat(32), name: undefined },
+        { publicKey: 'ef'.repeat(32), name: 'Previously observed' },
+      ],
+    )
+    assert.deepEqual(await session.advertPath(radioKey, saved.publicKey), {
+      receivedAt: 8000, hops: 2, width: 2, hex: '11223344',
+    })
+    assert(radio.writes.some(({ bytes }) => bytes[0] === 42))
   } finally {
     await session.disconnect()
     storage.close()
+  }
+})
+
+test('edits contact routes and permissions and traces multi-hop paths over Bluetooth', async () => {
+  const radio = fixture()
+  const session = new CompanionSession({ bluetoothEnvironment: radio.environment, locks: ownership() })
+  const radioKey = 'ab'.repeat(32)
+  const contactKey = 'bc'.repeat(32)
+  try {
+    await session.connectBluetooth()
+    await session.saveContactPath(radioKey, contactKey, 2, '1122 3344')
+    assert.equal(session.getSnapshot().contacts[0].pathLength, 0x42)
+    assert.equal(session.getSnapshot().contacts[0].pathHex.slice(0, 8), '11223344')
+    await session.saveContactPermissions(radioKey, contactKey, { telemetry: true, location: true })
+    assert.equal(session.getSnapshot().contacts[0].flags, 0x06)
+    const trace = await session.tracePath(radioKey, 'bcbc', 2, new AbortController().signal)
+    assert.deepEqual(trace.hops, [{ hash: 'bcbc', snrDb: 3 }])
+    assert.equal(trace.returnSnrDb, 8)
+  } finally {
+    await session.disconnect()
   }
 })
 

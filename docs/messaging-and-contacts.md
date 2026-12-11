@@ -110,10 +110,9 @@ separately because MeshCore does not provide a guaranteed unique message ID.
 Browser data clearing or eviction can remove saved history.
 
 Direct-message commands and acknowledgement handling have been tested with
-mocked USB and Bluetooth transports, not physical hardware. Some Bluetooth
-firmware may fragment notifications or reject larger writes. A rejected write
+mocked USB and Bluetooth transports, not physical hardware. A rejected write
 is reported rather than treated as delivery. See the [Bluetooth session notes](connections-and-hosting.md#bluetooth-companion-session)
-for incoming queue limitations.
+for Bluetooth connection details.
 
 ## Channel messages
 
@@ -151,7 +150,7 @@ When path details are enabled, received flood messages show their encoded hop
 count and path-hash width. The queued receipt does not include the path hashes
 themselves, so these details do not identify a route or prove a repeat.
 
-For live, best-effort repeat and path details, connect by USB and select
+For live, best-effort repeat and path details, connect a radio and select
 **Observe channel packets** in a channel conversation. The app reads and
 verifies the channel's 16-byte key without saving it, and refuses observation
 if another radio slot has the same key. While active, it authenticates and
@@ -170,8 +169,7 @@ the browser's saved named channel sending scopes at observation start. Matches
 are only possible region candidates: 16-bit codes can collide, and regions
 not in the saved scopes cannot be identified. All matching names are shown.
 Restart observation after changing scopes. The observer stops and clears its
-memory on disconnect, channel change, or conversation change; Bluetooth is
-excluded because notifications may be truncated. A same-name channel key
+memory on disconnect, channel change, or conversation change. A same-name channel key
 change by another application may not be detected until observation restarts.
 
 ## Message reactions
@@ -233,8 +231,7 @@ Crypto in a secure context. Emoji classification follows the browser's Unicode
 tables, which may differ from MeshCoreOne's frozen Unicode version for newly
 introduced emoji. Sender names containing `]` cannot be emitted; unusual colon
 or whitespace names can also disagree with the peer's channel-envelope parsing.
-The existing Bluetooth truncation and firmware dequeue-before-save limitations
-still apply.
+The firmware dequeue-before-save limitation still applies.
 
 The wire contract and vectors were checked against
 [MeshCoreOne-Android reaction services and tests](https://github.com/cbattlegear/MeshCoreOne-Android/tree/6baa75b98b44a53cc28a221cf7ca6d028692e547/android/core/services/src/main/kotlin/com/meshcoreone/android/core/services/reactions),
@@ -304,12 +301,12 @@ administration.
 
 ### Routes, permissions, and ping
 
-With USB connected, enter hex hops or append saved repeaters. An empty
+With a radio connected, enter hex hops or append saved repeaters. An empty
 route sends directly with zero hops. Clearing the saved route allows the
 firmware to use flood routing. Newer firmware supports two- and three-byte
 contact hashes. The app warns when a route hash matches multiple saved nodes.
 
-Use **Contact permissions** over USB or the local network to set base, location, and environment
+Use **Contact permissions** with the selected radio connected to set base, location, and environment
 telemetry for a contact where the global radio policy uses contact flags.
 Supported firmware also offers remote CLI access, which lets that contact
 run commands on your radio. Enabling it requires confirmation.

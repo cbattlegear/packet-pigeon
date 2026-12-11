@@ -22,23 +22,6 @@ The browser stores the password encrypted with a browser-held key. Scripts
 or extensions with access to the app can use that key to read the password.
 Clearing site data also removes the saved password.
 
-**Encrypted password in this browser** offers separate passphrase protection,
-also scoped to the radio and repeater. Enter the password
-and a separate passphrase twice to save it; saving does not transmit or check
-the password. Use **Unlock and log in** and enter the passphrase to send a new
-route-verified login. The app does not store the passphrase or automatically
-restore authorization. Encryption uses AES-GCM with a key derived using
-PBKDF2-SHA-256 (600,000 iterations), with random salt and nonce. Use a long,
-unique, random passphrase distinct from the repeater password: anyone with the
-encrypted data can guess it offline. The radio and repeater public keys and approximate
-password length remain visible.
-Page scripts, extensions or malware with access to the page can read secrets
-while entered or used; the browser may retain copies. Losing the passphrase
-means the app cannot recover the password. Clearing site data removes it, though
-an in-progress save could write it again. Deletion does not clear a
-remembered password, revoke repeater access, cancel an already started login,
-or erase browser backups. Browser storage and Web Crypto with tab coordination
-are required.
 If the radio sent a login and the repeater timed out, or you stopped waiting,
 you can log in again on the same connection. After a retry reply, the app makes
 a read-only access check with a request tag before opening management. This
@@ -50,7 +33,7 @@ Reconnect after an unconfirmed legacy status request or a request the radio
 could not confirm. A delayed reply may still arrive after reconnection.
 **End local repeater access** clears this tab's reported role, management-panel
 status, access and neighbor snapshots, and CLI history without transmitting. It does not revoke
-the repeater's access-list entry, clear remembered or encrypted passwords,
+the repeater's access-list entry, clear remembered passwords,
 affect other tabs, delete synced replies, clear map views already opened, or
 recall already-sent commands.
 Log in again explicitly to use management controls.
