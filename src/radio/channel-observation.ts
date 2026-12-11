@@ -14,11 +14,15 @@ export type ChannelObservation = {
   region: { kind: 'unknown' | 'unscoped' } | { kind: 'candidates'; names: string[] }
 }
 
+export type ChannelCipher = {
+  readonly channelHash: number
+  decrypt(payload: Uint8Array): Promise<Uint8Array | null>
+}
+
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
-export async function createChannelObserver(secret: Uint8Array, regionNames: readonly (string | NamedRegion)[]) {
+export async function createChannelCipher(secret: Uint8Array): Promise<ChannelCipher> {
   if (secret.length !== 16) {
-    secret.fill(0)
     throw new Error('The radio returned an invalid channel key.')
   }
   const keyBytes = Uint8Array.from(secret)
@@ -29,6 +33,38 @@ export async function createChannelObserver(secret: Uint8Array, regionNames: rea
       crypto.subtle.digest('SHA-256', keyBytes),
     ])
     const channelHash = new Uint8Array(hash)[0]
+    return {
+      channelHash,
+      async decrypt(payload: Uint8Array): Promise<Uint8Array | null> {
+        if (payload[0] !== channelHash || payload.length < 19 || (payload.length - 3) % 16 !== 0) return null
+        const ciphertext = payload.slice(3)
+        const signature = new Uint8Array(await crypto.subtle.sign('HMAC', mac, ciphertext))
+        if (signature[0] !== payload[1] || signature[1] !== payload[2]) return null
+
+        // Web Crypto only exposes padded CBC. Append a valid padding block, then undo CBC chaining.
+        const last = ciphertext.slice(-16)
+        const paddingInput = Uint8Array.from(last, (byte) => byte ^ 16)
+        const paddingCipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, aes, paddingInput))
+        const padded = new Uint8Array(ciphertext.length + 16)
+        padded.set(ciphertext)
+        padded.set(paddingCipher.subarray(0, 16), ciphertext.length)
+        const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, aes, padded))
+        for (let index = 16; index < plain.length; index++) plain[index] ^= ciphertext[index - 16]
+        return plain
+      },
+    }
+  } finally {
+    keyBytes.fill(0)
+  }
+}
+
+export async function createChannelObserver(secret: Uint8Array, regionNames: readonly (string | NamedRegion)[]) {
+  if (secret.length !== 16) {
+    secret.fill(0)
+    throw new Error('The radio returned an invalid channel key.')
+  }
+  try {
+    const cipher = await createChannelCipher(secret)
     const scopes = new Map(regionNames.map((region) => {
       const scope = validateChannelScope(typeof region === 'string' ? { mode: 'region', name: region } : region)
       if (scope.mode !== 'region') throw new Error('Invalid region name.')
@@ -44,23 +80,10 @@ export async function createChannelObserver(secret: Uint8Array, regionNames: rea
     return async (packet: RxPacket): Promise<ChannelObservation | null> => {
       const { header, path, payload, transportCodes } = packet
       if (packet.status !== 'decoded' || header?.version !== 1 || header.typeCode !== 5
-        || !path?.hashes || path.hashWidth === null || !payload || payload[0] !== channelHash
-        || payload.length < 19 || (payload.length - 3) % 16 !== 0) return null
+        || !path?.hashes || path.hashWidth === null || !payload) return null
 
-      const ciphertext = payload.slice(3)
-      const signature = new Uint8Array(await crypto.subtle.sign('HMAC', mac, ciphertext))
-      if (signature[0] !== payload[1] || signature[1] !== payload[2]) return null
-
-      // Web Crypto only exposes padded CBC. Append a valid padding block, then undo CBC chaining.
-      const last = ciphertext.slice(-16)
-      const paddingInput = Uint8Array.from(last, (byte) => byte ^ 16)
-      const paddingCipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, aes, paddingInput))
-      const padded = new Uint8Array(ciphertext.length + 16)
-      padded.set(ciphertext)
-      padded.set(paddingCipher.subarray(0, 16), ciphertext.length)
-      const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, aes, padded))
-      for (let index = 16; index < plain.length; index++) plain[index] ^= ciphertext[index - 16]
-      if (plain.length < 5) return null
+      const plain = await cipher.decrypt(payload)
+      if (!plain || plain.length < 5) return null
       const textType = plain[4] >> 2
       if (textType !== 0) return null
       const end = plain.indexOf(0, 5)
@@ -92,5 +115,5 @@ export async function createChannelObserver(secret: Uint8Array, regionNames: rea
         pathHashes: path.hashes, hashWidth: path.hashWidth, snrDb: packet.snrDb, rssiDbm: packet.rssiDbm, region,
       }
     }
-  } finally { secret.fill(0); keyBytes.fill(0) }
+  } finally { secret.fill(0) }
 }

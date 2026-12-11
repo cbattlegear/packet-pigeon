@@ -180,3 +180,44 @@ test('distinguishes loading, absent cache, and refresh failures for the selected
     await vite.close()
   }
 })
+
+test('renders clickable hop trails from cached contacts and discoveries even when disconnected', async () => {
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  try {
+    const { ChatPanel } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
+    const key = 'ab'.repeat(32)
+    const hilltopKey = 'a1' + '11'.repeat(31)
+    const valleyKey = 'b2' + '22'.repeat(31)
+    const messages = [
+      channelReceipt('routed', { pathLength: 2, pathHashes: ['a1', 'b2'], hashWidth: 1 }),
+      channelReceipt('unpositioned', { pathLength: 1, pathHashes: ['f9'], hashWidth: 1 }),
+    ]
+    const html = renderToStaticMarkup(createElement(ChatPanel, {
+      snapshot: { phase: 'idle', transport: null, device: { publicKey: key }, channels: [] },
+      messageSync: {}, messageStatus: {}, direct: { draft: () => '', inMemoryDraftIds: () => [] },
+      status: {
+        key,
+        cacheLoad: { state: 'ready' },
+        data: {
+          contacts: [{
+            publicKey: hilltopKey, name: 'Hilltop',
+            details: { type: 2, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0,
+              latitude: 40.05, longitude: -90.15, lastModifiedAt: 0 },
+          }],
+          discoveries: [{ publicKey: valleyKey, name: 'Valley', type: 2, heardAt: 1000, latitude: 40.0, longitude: -90.1 }],
+          channels: [{ index: 1, name: 'Test' }],
+          messages,
+          drafts: [],
+          preferences: null,
+        },
+      },
+      onPathMap: () => {},
+      cacheSaving: false, active: true, preferences: { ...defaultPreferences, pathMetadata: true }, locale: 'en',
+    }))
+    assert.match(html, /class="chat-path-button" title="Show route on map">2 hops · Hilltop → Valley<\/button>/)
+    assert.match(html, /class="chat-path-button" title="View path details">1 hop · f9<\/button>/)
+  } finally {
+    await vite.close()
+  }
+})
+

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { conversations, messageDay, messageVisibility, oldestUnreadReceipt, possibleRepeats, receiptPathDescription, searchChatHistory, searchMessages, unreadReceipts } from './model.ts'
+import { buildMessageRoutePath, conversations, formatReceiptPathLabel, messageDay, messageVisibility, oldestUnreadReceipt, possibleRepeats, receiptPathDescription, searchChatHistory, searchMessages, unreadReceipts } from './model.ts'
 
 const details = {
   type: 1, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0,
@@ -227,3 +227,50 @@ test('excludes repeater CLI replies and repeater direct conversations while pres
   assert.deepEqual(searchChatHistory(items, 'ThinkNode'), [])
   assert.deepEqual(searchChatHistory(items, 'Removed Repeater'), [])
 })
+
+test('formats compact receipt path labels and builds mappable end-to-end routes', () => {
+  const nodes = [
+    { publicKey: '010203040506' + 'aa'.repeat(26), name: 'Alice', position: { lat: 40.1, lon: -90.2 } },
+    { publicKey: 'a1' + '11'.repeat(31), name: 'Hilltop Repeater Station North', position: { lat: 40.05, lon: -90.15 } },
+    { publicKey: 'b2' + '22'.repeat(31), name: 'Valley', position: { lat: 40.0, lon: -90.1 } },
+  ]
+  const selfNode = { label: 'Base Radio', position: { lat: 39.95, lon: -90.05 } }
+
+  assert.equal(formatReceiptPathLabel({ ...receipt, pathLength: 2, pathHashes: ['a1', 'b2'], hashWidth: 1 }, nodes),
+    '2 hops · Hilltop Repeater … → Valley')
+  assert.equal(formatReceiptPathLabel({
+    ...receipt, pathLength: 5, pathHashes: ['a1', 'b2', 'c3', 'd4', 'e5'], hashWidth: 1,
+  }, nodes), '5 hops · Hilltop Repeater … → Valley → … → e5')
+  assert.equal(formatReceiptPathLabel({ ...receipt, pathLength: 0xff }, nodes), 'Direct')
+  assert.equal(formatReceiptPathLabel({ ...receipt, pathLength: 0 }, nodes), '0 hops')
+  assert.equal(formatReceiptPathLabel({ ...receipt, pathLength: 3 }, nodes), '3 hops')
+
+  const dmWithHops = {
+    ...received,
+    receipt: { ...receipt, pathLength: 2, pathHashes: ['a1', 'c9'], hashWidth: 1 },
+  }
+  const builtDm = buildMessageRoutePath(dmWithHops, 'Alice', nodes, selfNode, true)
+  assert.equal(builtDm.mappable, true)
+  assert.equal(builtDm.path.title, 'Message route · Alice')
+  assert.deepEqual(builtDm.path.points, [
+    { label: 'Alice', position: { lat: 40.1, lon: -90.2 } },
+    { label: 'Hilltop Repeater Station North', position: { lat: 40.05, lon: -90.15 } },
+    { label: 'c9', position: null },
+    { label: 'Base Radio', position: { lat: 39.95, lon: -90.05 } },
+  ])
+
+  const directZeroHop = buildMessageRoutePath({
+    ...received,
+    receipt: { ...receipt, pathLength: 0xff },
+  }, 'Alice', nodes, selfNode, true)
+  assert.equal(directZeroHop.mappable, true)
+  assert.deepEqual(directZeroHop.path.points.map(({ label }) => label), ['Alice', 'Base Radio'])
+
+  const unpositioned = buildMessageRoutePath({
+    ...received,
+    receipt: { ...receipt, senderKeyPrefix: 'deadbeef0000', pathLength: 1, pathHashes: ['f9'], hashWidth: 1 },
+  }, 'Unknown', nodes, null, true)
+  assert.equal(unpositioned.mappable, false)
+  assert.deepEqual(unpositioned.path.points, [{ label: 'f9', position: null }])
+})
+

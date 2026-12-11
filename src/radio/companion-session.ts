@@ -1,8 +1,8 @@
 import {
-  Command, CompanionError, Response, contactCount, decodeCapabilities, decodeChannel, decodeContact,
+  Command, CompanionError, Response, contactCount, decodeCapabilities, decodeContact,
   decodeSelf,
 } from './protocol.ts'
-import type { CompanionChannel, CompanionContact, CompanionDevice, CompanionMessage, RadioParameters } from './protocol.ts'
+import type { CompanionChannel, CompanionContact, CompanionDevice, CompanionMessage, QueuedMessage, RadioParameters } from './protocol.ts'
 import { expectResponse, SerialLink } from './serial-link.ts'
 import type { CompanionLinkPort } from './serial-link.ts'
 import { browserSerialEnvironment, choosePort } from './web-serial.ts'
@@ -44,6 +44,9 @@ import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import type { IdentityRecoveryPreparation } from './identity-backup.ts'
 import { browserCompanionConnectionPersistence } from './companion-connection.ts'
 import type { CompanionConnectionPersistence, CompanionConnectionTarget } from './companion-connection.ts'
+import { ReceiptPathCorrelator } from './receipt-path.ts'
+import type { MatchedReceiptPath } from './receipt-path.ts'
+import { rxPacketPush } from './rx-packet.ts'
 
 export interface SyncProgress {
   readonly stage: 'contacts' | 'channels' | 'messages'
@@ -173,6 +176,7 @@ export class CompanionSession {
   private readonly uncertainRepeaterRequests = new WeakMap<Attempt, Map<string, 'tagged-login' | 'reconnect'>>()
   private readonly repeaterCliTags = new Map<string, Set<string>>()
   readonly #repeaterPasswords: RememberedRepeaterPasswords
+  readonly #receiptPaths = new ReceiptPathCorrelator()
   private readonly openScopeStorage: typeof openRadioStorage
   private readonly connectionPersistence: CompanionConnectionPersistence | null
   private scopeTail: Promise<void> = Promise.resolve()
@@ -329,6 +333,8 @@ export class CompanionSession {
       && this.isPostSleepRecovery()
     const canReconnect = !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
       && (error.code === 'disconnected' || error.code === 'serial-io' || canRecoverPostSleep)
+    this.#receiptPaths.clearSecrets()
+    if (!canReconnect) this.#receiptPaths.clearAll()
     if (attempt.link) {
       if (canReconnect && this.connection?.kind === 'usb'
         && (error.code === 'timeout' || error.code === 'protocol')
@@ -351,6 +357,7 @@ export class CompanionSession {
 
   private async finishFailure(error: CompanionError, generation: number) {
     this.stopSleepMonitor()
+    this.#receiptPaths.clearAll()
     try {
       if (this.#retainedUsb) {
         const retained = this.#retainedUsb
@@ -470,6 +477,8 @@ export class CompanionSession {
       }
       this.connection = connection
       this.expectedKey = restoration?.publicKey
+      if (restoration) this.#receiptPaths.setRadio(restoration.publicKey)
+      else this.#receiptPaths.clearAll()
       attempt.opening = this.openConnection(attempt, connection)
       const link = await attempt.opening
       if (!link || this.attempt !== attempt) return
@@ -554,6 +563,7 @@ export class CompanionSession {
     this.#retainedUsb = undefined
     this.expectedKey = undefined
     this.connection = undefined
+    this.#receiptPaths.clearAll()
     this.update({ phase: 'closing', progress: null, error: null })
     let persistenceError: CompanionError | undefined
     if (owned) {
@@ -1436,27 +1446,42 @@ export class CompanionSession {
       throw new Error('Names starting with # are reserved for hashtag channels.')
     }
     const secret = await makeChannelSecret(input.kind, name, input.secret)
-    return this.runRadioCommand(radioKey, async (link) => {
-      const count = this.snapshot.device!.capabilities.maxChannels
-      let free = -1
-      let duplicateSecret = false
-      const channels: CompanionChannel[] = []
-      for (let index = 0; index < count; index++) {
-        const slot = await readChannelSlot(link, index)
-        if (slot?.channel.name) {
-          channels.push(slot.channel)
-          if (slot.secret.every((byte, position) => byte === secret[position])) duplicateSecret = true
+    try {
+      return await this.runRadioCommand(radioKey, async (link) => {
+        const count = this.snapshot.device!.capabilities.maxChannels
+        let free = -1
+        let duplicateSecret = false
+        const channels: CompanionChannel[] = []
+        const activeSecrets: { index: number; secret: Uint8Array }[] = []
+        try {
+          for (let index = 0; index < count; index++) {
+            const slot = await readChannelSlot(link, index)
+            if (slot?.channel.name) {
+              channels.push(slot.channel)
+              if (slot.secret.every((byte, position) => byte === secret[position])) duplicateSecret = true
+              if (slot.secret.some(Boolean)) activeSecrets.push({ index, secret: slot.secret })
+              else slot.secret.fill(0)
+            } else {
+              if (slot && slot.secret.every((byte) => byte === 0) && free < 0) free = index
+              slot?.secret.fill(0)
+            }
+          }
+          if (this.attempt?.link === link) this.#receiptPaths.replaceChannelSecrets(activeSecrets)
+        } finally {
+          for (const entry of activeSecrets) entry.secret.fill(0)
         }
-        else if (slot && slot.secret.every((byte) => byte === 0) && free < 0) free = index
-      }
-      this.update({ channels })
-      if (channels.some((channel) => channel.name === name)) throw new Error('A channel with this name already exists.')
-      if (duplicateSecret) throw new Error('A channel with this key already exists on the radio. Use its existing slot.')
-      if (free < 0) throw new Error('No empty channel slot is available on this radio.')
-      await writeChannelSlot(link, free, name, secret)
-      this.update({ channels: [...channels, { index: free, name }] })
-      return input.kind === 'private' ? secretHex(secret) : null
-    })
+        this.update({ channels })
+        if (channels.some((channel) => channel.name === name)) throw new Error('A channel with this name already exists.')
+        if (duplicateSecret) throw new Error('A channel with this key already exists on the radio. Use its existing slot.')
+        if (free < 0) throw new Error('No empty channel slot is available on this radio.')
+        await writeChannelSlot(link, free, name, secret)
+        if (this.attempt?.link === link) this.#receiptPaths.setChannelSecret(free, secret)
+        this.update({ channels: [...channels, { index: free, name }] })
+        return input.kind === 'private' ? secretHex(secret) : null
+      })
+    } finally {
+      secret.fill(0)
+    }
   }
 
   readonly changeChannel = async (
@@ -1471,18 +1496,23 @@ export class CompanionSession {
         throw new Error('Invalid channel slot.')
       }
       const slot = await readChannelSlot(link, index)
-      if (!slot || slot.channel.name !== expectedName || !expectedName) {
-        throw new Error('The channel changed on the radio. Reconnect and check before retrying.')
-      }
-      await writeChannelSlot(link, index, nextName, name === null ? new Uint8Array(16) : slot.secret)
       try {
-        if (name !== null && nextName !== expectedName) await afterRename?.()
-      } finally {
-        if (this.attempt?.link === link) {
-          this.update({ channels: name === null
-            ? this.snapshot.channels.filter((channel) => channel.index !== index)
-            : this.snapshot.channels.map((channel) => channel.index === index ? { index, name: nextName } : channel) })
+        if (!slot || slot.channel.name !== expectedName || !expectedName) {
+          throw new Error('The channel changed on the radio. Reconnect and check before retrying.')
         }
+        await writeChannelSlot(link, index, nextName, name === null ? new Uint8Array(16) : slot.secret)
+        try {
+          if (name !== null && nextName !== expectedName) await afterRename?.()
+        } finally {
+          if (this.attempt?.link === link) {
+            this.#receiptPaths.setChannelSecret(index, name === null ? null : slot.secret)
+            this.update({ channels: name === null
+              ? this.snapshot.channels.filter((channel) => channel.index !== index)
+              : this.snapshot.channels.map((channel) => channel.index === index ? { index, name: nextName } : channel) })
+          }
+        }
+      } finally {
+        slot?.secret.fill(0)
       }
     })
   }
@@ -1694,7 +1724,10 @@ export class CompanionSession {
     try {
       await this.runRadioCommand(radioKey, async (link) => {
         const connected = () => this.attempt?.link === link && this.snapshot.phase === 'ready'
-        result = await restoreBackupChannels(link, this.snapshot.device!.capabilities.maxChannels, entries, signal, connected)
+        result = await restoreBackupChannels(link, this.snapshot.device!.capabilities.maxChannels, entries, signal, connected,
+          (activeSlots) => {
+            if (connected()) this.#receiptPaths.replaceChannelSecrets(activeSlots)
+          })
         if (connected()) this.update({ channels: result.channels })
       })
     } catch (error) {
@@ -1999,6 +2032,7 @@ export class CompanionSession {
       throw new CompanionError('identity', 'The reconnected device belongs to a different radio. Use a connection button to choose the correct device.')
     }
     this.expectedKey = device.publicKey
+    this.#receiptPaths.setRadio(device.publicKey)
     this.update({ device })
     if (this.attempt !== attempt) return
     await this.recoverScope(attempt, link, device)
@@ -2022,17 +2056,28 @@ export class CompanionSession {
     const slots = capabilities.maxChannels
     this.update({ contacts, progress: { stage: 'channels', completed: 0, total: slots } })
     const channels: CompanionChannel[] = []
-    for (let index = 0; index < slots; index++) {
-      const channel = await link.request(Uint8Array.of(Command.channel, index), (frame) => {
-        if (frame[0] === Response.error && frame[1] === 2) return { value: null }
-        expectResponse(frame, Response.channelInfo)
-        return { value: decodeChannel(frame, index) }
-      })
+    const activeSecrets: { index: number; secret: Uint8Array }[] = []
+    try {
+      for (let index = 0; index < slots; index++) {
+        const slot = await readChannelSlot(link, index)
+        if (this.attempt !== attempt) {
+          slot?.secret.fill(0)
+          return
+        }
+        if (slot?.channel.name) {
+          channels.push(slot.channel)
+          if (slot.secret.some(Boolean)) activeSecrets.push({ index, secret: slot.secret })
+          else slot.secret.fill(0)
+        } else {
+          slot?.secret.fill(0)
+        }
+        this.update({ progress: { stage: 'channels', completed: index + 1, total: slots } })
+      }
       if (this.attempt !== attempt) return
-      if (channel?.name) channels.push(channel)
-      this.update({ progress: { stage: 'channels', completed: index + 1, total: slots } })
+      this.#receiptPaths.replaceChannelSecrets(activeSecrets)
+    } finally {
+      for (const entry of activeSecrets) entry.secret.fill(0)
     }
-    if (this.attempt !== attempt) return
     this.update({ channels })
     this.update({ phase: 'ready', progress: null })
     this.rememberConnection(device.publicKey)
@@ -2203,9 +2248,19 @@ export class CompanionSession {
     }
   }
 
+  readonly matchQueuedReceiptPath = (
+    publicKey: string,
+    receipt: QueuedMessage,
+    rawFrameLength?: number,
+  ): Promise<MatchedReceiptPath | null> =>
+    this.#receiptPaths.match(publicKey, receipt, rawFrameLength, this.now())
+
   private onPush(attempt: Attempt, frame: Uint8Array) {
     if (this.attempt !== attempt) return
     const code = frame[0]
+    if (code === rxPacketPush) {
+      this.#receiptPaths.recordRxPush(frame.subarray(1), this.now())
+    }
     this.events.dispatchEvent(new CustomEvent<CompanionPush>('push', { detail: { code, payload: frame.slice(1) } }))
   }
 }

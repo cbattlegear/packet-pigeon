@@ -115,7 +115,7 @@ interface ReceivedText extends ReceivedMessage {
   readonly text: string
 }
 
-type QueuedMessage =
+export type QueuedMessage =
   | (ReceivedText & {
       readonly kind: 'direct-text'
       readonly senderKeyPrefix: string

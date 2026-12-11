@@ -146,9 +146,14 @@ which may represent distinct messages. Matching channel receipts also show a cou
 and, when enabled, their reported path lengths and signal readings, including
 receipts hidden by the filter. This is not a heard-repeat count: the radio may
 not queue every copy.
-When path details are enabled, received flood messages show their encoded hop
-count and path-hash width. The queued receipt does not include the path hashes
-themselves, so these details do not identify a route or prove a repeat.
+When path details are enabled, received messages show their hop count or
+direct-route label, and messages received while connected automatically match
+recent raw RX packets to attach the traversed repeater hashes. Select a
+message's path—or choose **Show route on map** from its actions or **Message
+details**—to view the route on the Map when hop or endpoint coordinates are
+known, or to inspect the hop list. Receipts queued while disconnected retain
+only the encoded hop count and path-hash width, which alone do not identify a
+route or prove a repeat.
 
 For live, best-effort repeat and path details, connect a radio and select
 **Observe channel packets** in a channel conversation. The app reads and

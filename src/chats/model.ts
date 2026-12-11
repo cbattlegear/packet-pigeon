@@ -1,6 +1,10 @@
-import type { RadioData, StoredContact, StoredDiscovery, StoredMessage } from '../storage/index.ts'
-import { isBlockedChannelMessage } from '../channels/senders.ts'
+import type { RadioData, StoredContact, StoredDiscovery, StoredMessage, StoredReceipt } from '../storage/index.ts'
+import { channelSender, isBlockedChannelMessage } from '../channels/senders.ts'
 import type { CapturedChannelObservation } from '../integration/channel-observations.ts'
+import { mapPosition } from '../map/nodes.ts'
+import type { Coordinates } from '../map/nodes.ts'
+import { resolvePath } from '../paths/model.ts'
+import type { MapPath, PathNode, PathPoint } from '../paths/model.ts'
 
 export type Conversation = {
   id: string
@@ -251,4 +255,82 @@ export function receiptPathDescription(pathLength: number) {
 
 export function receiptHopCount(pathLength: number) {
   return Number.isInteger(pathLength) && pathLength >= 0 && pathLength < 0xc0 ? pathLength & 63 : null
+}
+
+function compactHopName(name: string) {
+  const trimmed = name.trim()
+  return trimmed.length > 18 ? `${trimmed.slice(0, 17)}…` : trimmed
+}
+
+export function formatReceiptPathLabel(receipt: StoredReceipt, nodes: readonly PathNode[]): string | null {
+  if (receipt.pathHashes?.length) {
+    const count = receipt.pathHashes.length
+    const prefix = `${count} ${count === 1 ? 'hop' : 'hops'}`
+    const resolved = resolvePath(receipt.pathHashes, nodes)
+    const labels = resolved.map(({ hash, matches }) =>
+      matches.length === 1 && matches[0].name ? compactHopName(matches[0].name) : hash)
+    const trail = labels.length <= 3
+      ? labels.join(' → ')
+      : `${labels[0]} → ${labels[1]} → … → ${labels.at(-1)!}`
+    return `${prefix} · ${trail}`
+  }
+  if (receipt.pathLength === 0xff) return 'Direct'
+  const hops = receiptHopCount(receipt.pathLength)
+  if (hops === null) return null
+  return `${hops} ${hops === 1 ? 'hop' : 'hops'}`
+}
+
+export function buildMessageRoutePath(
+  message: StoredMessage,
+  conversationTitle: string,
+  nodes: readonly PathNode[],
+  selfNode: { label: string; position: Coordinates } | null | undefined,
+  hasOnPathMap: boolean,
+): { path: MapPath; mappable: boolean } | null {
+  const receipt = message.receipt
+  if (!receipt) return null
+
+  const uniqueNodes = new Map<string, PathNode>()
+  for (const node of nodes) {
+    const key = node.publicKey.toLowerCase()
+    if (!uniqueNodes.has(key) || (!mapPosition(uniqueNodes.get(key)?.position ?? null) && mapPosition(node.position))) {
+      uniqueNodes.set(key, node)
+    }
+  }
+
+  const points: PathPoint[] = []
+  if (receipt.kind === 'direct-text') {
+    const senderPrefix = receipt.senderKeyPrefix.toLowerCase()
+    const senderMatches = [...uniqueNodes].filter(([key]) => key.startsWith(senderPrefix)).map(([, node]) => node)
+    if (senderMatches.length === 1) {
+      const senderPosition = senderMatches[0].position
+      if (mapPosition(senderPosition)) {
+        points.push({ label: senderMatches[0].name || receipt.senderKeyPrefix, position: senderPosition })
+      }
+    }
+  }
+
+  if (receipt.pathHashes?.length) {
+    for (const hop of resolvePath(receipt.pathHashes, nodes)) {
+      points.push({
+        label: hop.matches.length === 1 && hop.matches[0].name ? hop.matches[0].name : hop.hash,
+        position: mapPosition(hop.position) ? hop.position : null,
+      })
+    }
+  }
+
+  const selfPosition = selfNode?.position ?? null
+  if (selfNode && mapPosition(selfPosition)) {
+    points.push({ label: selfNode.label || 'This radio', position: selfPosition })
+  }
+
+  const senderLabel = receipt.kind === 'channel-text' ? channelSender(message) : null
+  const title = senderLabel
+    ? `Message route · ${conversationTitle} (${senderLabel})`
+    : `Message route · ${conversationTitle}`
+
+  const positionedCount = points.filter((point) => mapPosition(point.position)).length
+  const hasHopHashes = (receipt.pathHashes?.length ?? 0) > 0
+  const mappable = hasOnPathMap && positionedCount >= 1 && (hasHopHashes || positionedCount >= 2)
+  return { path: { title, points }, mappable }
 }

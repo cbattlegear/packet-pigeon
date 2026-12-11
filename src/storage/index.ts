@@ -116,6 +116,8 @@ export type StoredReceipt = {
   receiptId: string
   pathLength: number
   snrDb: number | null
+  pathHashes?: string[]
+  hashWidth?: number
 } & (
   | { kind: 'direct-text'; senderKeyPrefix: string; signatureHex: string | null; textType: number; senderTimestamp: number; text: string }
   | { kind: 'channel-text'; channelIndex: number; textType: number; senderTimestamp: number; text: string }
@@ -759,8 +761,17 @@ function directChange(current: RadioData, change: DirectChange): DirectChangeRes
 }
 
 function copyReceipt(receipt: StoredReceipt): StoredReceipt {
-  const { receiptId, pathLength, snrDb } = receipt
-  const base = { receiptId, pathLength, snrDb }
+  const { receiptId, pathLength, snrDb, pathHashes, hashWidth } = receipt
+  const validHashes = Array.isArray(pathHashes)
+    && pathHashes.every((hash) => typeof hash === 'string' && /^[0-9a-f]+$/i.test(hash))
+    ? pathHashes.map((hash) => hash.toLowerCase())
+    : undefined
+  const validWidth = hashWidth === 1 || hashWidth === 2 || hashWidth === 3 ? hashWidth : undefined
+  const base = {
+    receiptId, pathLength, snrDb,
+    ...(validHashes !== undefined ? { pathHashes: validHashes } : {}),
+    ...(validWidth !== undefined ? { hashWidth: validWidth } : {}),
+  }
   switch (receipt.kind) {
     case 'direct-text':
       return {

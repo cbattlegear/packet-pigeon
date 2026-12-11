@@ -101,10 +101,12 @@ function App() {
   const [retention, setRetention] = useState<{ checking: boolean; removed: number; error: string | null }>({
     checking: true, removed: 0, error: null,
   })
-  const [{ activeSection, hasOpenedMap, hasOpenedContacts, hasOpenedDiscovery, hasOpenedDiagnostics }, setNavigation] = useState(() => {
+  const [{ activeSection, hasOpenedChats, hasOpenedMap, hasOpenedContacts, hasOpenedDiscovery, hasOpenedDiagnostics }, setNavigation] = useState(() => {
     const activeSection = sectionFromHash()
     return {
-      activeSection, hasOpenedMap: isMapSection(activeSection), hasOpenedContacts: activeSection === 'Contacts',
+      activeSection,
+      hasOpenedChats: activeSection === 'Chats' || activeSection === 'Channels',
+      hasOpenedMap: isMapSection(activeSection), hasOpenedContacts: activeSection === 'Contacts',
       hasOpenedDiscovery: activeSection === 'Discovery',
       hasOpenedDiagnostics: activeSection === 'Diagnostics',
     }
@@ -125,7 +127,7 @@ function App() {
   const directStatus = useSyncExternalStore(directMessages.subscribe, directMessages.getSnapshot)
   const discoveryConnected = snapshot.phase === 'syncing' || snapshot.phase === 'ready'
   const discovery = useRadioDiscoveries(snapshot.device?.publicKey, discoveryConnected,
-    hasOpenedDiscovery || hasOpenedMap || hasOpenedDiagnostics || hasOpenedContacts, cacheStatus.saving)
+    hasOpenedChats || hasOpenedDiscovery || hasOpenedMap || hasOpenedDiagnostics || hasOpenedContacts, cacheStatus.saving)
   const selectDiscoveryRadio = discovery.selectRadio
   const clearRadioNavigation = useCallback(() => setRadioNavigation(null), [])
   const navigateRadioAlert = useCallback((key: RadioKey, section: 'Chats' | 'Discovery' | 'Contacts' | 'Channels', id?: string) => {
@@ -312,6 +314,7 @@ function App() {
       setSetupError('')
       setNavigation((previous) => ({
         activeSection,
+        hasOpenedChats: previous.hasOpenedChats || activeSection === 'Chats' || activeSection === 'Channels',
         hasOpenedMap: previous.hasOpenedMap || isMapSection(activeSection),
         hasOpenedContacts: previous.hasOpenedContacts || activeSection === 'Contacts',
         hasOpenedDiscovery: previous.hasOpenedDiscovery || activeSection === 'Discovery',
