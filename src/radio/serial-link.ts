@@ -12,6 +12,14 @@ interface PendingCommand {
   receive(frame: Uint8Array): void
   reject(error: CompanionError): void
   matchesPush?: (frame: Uint8Array) => boolean
+  onChunk?: (hasPartialFrame: boolean) => void
+}
+
+export interface SerialRequestOptions {
+  readonly initialTimeoutMs?: number
+  readonly timeoutMs?: number
+  readonly partialFrameIdleMs?: number
+  readonly nonFatalFailure?: boolean
 }
 
 export interface SerialLinkOptions {
@@ -36,6 +44,7 @@ export class SerialLink {
   private readonly sleepOvershootMs: number
   private readonly onSleepWake?: (now: number) => void
   private pending?: PendingCommand
+  private decoderGeneration = 0
   private halted = false
   private closed = false
   private writing = false
@@ -86,6 +95,10 @@ export class SerialLink {
     this.pending?.reject(new CompanionError('disconnected', 'The radio connection was reset.'))
   }
 
+  abort(error: CompanionError) {
+    this.fail(error)
+  }
+
   reset(
     onPush?: (frame: Uint8Array) => void,
     onError?: (error: CompanionError) => void,
@@ -94,10 +107,15 @@ export class SerialLink {
       throw new CompanionError('disconnected', 'The radio connection cannot be reused.')
     }
     this.pending = undefined
-    this.decoder?.reset()
+    this.resetDecoder()
     if (onPush) this.onPush = onPush
     if (onError) this.onError = onError
     this.halted = false
+  }
+
+  private resetDecoder() {
+    this.decoderGeneration++
+    this.decoder?.reset()
   }
 
   private readonly onDisconnect = () => {
@@ -128,14 +146,20 @@ export class SerialLink {
           this.onDisconnect()
           return
         }
+        const generation = this.decoderGeneration
         for (const frame of this.decoder ? this.decoder.read(value) : value.length ? [value] : []) {
           if (this.closed) return
-          if (this.halted) continue
+          if (this.halted || this.decoderGeneration !== generation) break
           if (frame[0] >= 0x80) {
             const pending = this.pending
             if (pending?.matchesPush?.(frame)) pending.receive(frame)
+            if (this.closed) return
+            if (this.halted || this.decoderGeneration !== generation) break
             this.onPush(frame)
           } else this.pending?.receive(frame)
+        }
+        if (!this.closed && !this.halted && this.decoder) {
+          this.pending?.onChunk?.(this.decoder.hasPartialFrame)
         }
       }
     } catch (error) {
@@ -148,7 +172,8 @@ export class SerialLink {
   request<T>(
     command: Uint8Array,
     receive: (frame: Uint8Array) => { value: T } | undefined,
-    matchesPush?: (frame: Uint8Array) => boolean,
+    matchesPushOrOptions?: ((frame: Uint8Array) => boolean) | SerialRequestOptions,
+    maybeOptions?: SerialRequestOptions,
   ): Promise<T> {
     if (this.halted || this.closed) {
       return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
@@ -156,20 +181,89 @@ export class SerialLink {
     if (this.pending || this.writing) {
       return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
     }
+    const matchesPush = typeof matchesPushOrOptions === 'function' ? matchesPushOrOptions : undefined
+    const options = typeof matchesPushOrOptions === 'function' ? maybeOptions : matchesPushOrOptions
+    const steadyTimeoutMs = options?.timeoutMs ?? this.timeoutMs
+    const firstTimeoutMs = options?.initialTimeoutMs ?? steadyTimeoutMs
+    const partialIdleMs = this.decoder ? options?.partialFrameIdleMs : undefined
+    const nonFatal = options?.nonFatalFailure === true
     const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
 
     return new Promise((resolve, reject) => {
       let written = false
+      let receivedFrame = false
       let extendedAfterSleep = false
+      let extendedPartialAfterSleep = false
       let result: { value: T } | undefined
+      let nonFatalError: CompanionError | undefined
       let timer: ReturnType<typeof setTimeout>
+      let partialTimer: ReturnType<typeof setTimeout> | undefined
       let expectedFireAt = 0
+      let expectedPartialFireAt = 0
       const clear = () => {
         clearTimeout(timer)
+        clearTimeout(partialTimer)
+        partialTimer = undefined
         this.pending = undefined
       }
+      const settle = () => {
+        if (!written || this.pending !== pending) return
+        if (nonFatalError) {
+          const error = nonFatalError
+          clear()
+          this.resetDecoder()
+          reject(error)
+          return
+        }
+        if (result) {
+          clear()
+          resolve(result.value)
+        }
+      }
+      const failRequest = (error: CompanionError) => {
+        if (this.pending !== pending) return
+        const recoverable = nonFatal
+          && !this.closed
+          && !this.halted
+          && (error.code === 'protocol' || (error.code === 'timeout' && written))
+        if (!recoverable) {
+          this.fail(error)
+          return
+        }
+        clearTimeout(partialTimer)
+        partialTimer = undefined
+        this.resetDecoder()
+        nonFatalError = error
+        if (written) settle()
+      }
+      const syncPartialTimer = (hasPartialFrame: boolean) => {
+        clearTimeout(partialTimer)
+        partialTimer = undefined
+        if (!hasPartialFrame || partialIdleMs === undefined || result || nonFatalError || this.pending !== pending) {
+          return
+        }
+        expectedPartialFireAt = this.now() + partialIdleMs
+        partialTimer = setTimeout(() => {
+          partialTimer = undefined
+          if (this.pending !== pending || result || nonFatalError) return
+          if (!this.decoder?.hasPartialFrame) return
+          if (this.transport === 'usb') {
+            const current = this.now()
+            if (current - expectedPartialFireAt >= this.sleepOvershootMs) {
+              this.onSleepWake?.(current)
+              if (!extendedPartialAfterSleep) {
+                extendedPartialAfterSleep = true
+                syncPartialTimer(this.decoder.hasPartialFrame)
+                return
+              }
+            }
+          }
+          failRequest(new CompanionError('protocol', 'Truncated companion response frame.'))
+        }, partialIdleMs)
+      }
       const deadline = () => {
-        expectedFireAt = this.now() + this.timeoutMs
+        const durationMs = receivedFrame ? steadyTimeoutMs : firstTimeoutMs
+        expectedFireAt = this.now() + durationMs
         return setTimeout(() => {
           if (this.transport === 'usb') {
             const current = this.now()
@@ -183,44 +277,42 @@ export class SerialLink {
             }
           }
           // A late reply cannot be distinguished from the next command's reply.
-          this.fail(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
-        }, this.timeoutMs)
-      }
-      const complete = () => {
-        if (written && result && this.pending === pending) {
-          clear()
-          resolve(result.value)
-        }
+          failRequest(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
+        }, durationMs)
       }
       const pending: PendingCommand = {
         matchesPush,
+        onChunk: syncPartialTimer,
         reject: (error) => {
           clear()
           reject(error)
         },
         receive: (frame) => {
           try {
+            if (nonFatalError) return
             if (result) throw new CompanionError('protocol', 'Received an extra companion response.')
             result = receive(frame)
             if (this.pending !== pending) return
+            receivedFrame = true
             if (!result) {
               clearTimeout(timer)
               timer = deadline()
             }
-            complete()
+            settle()
           } catch (error) {
-            this.fail(error instanceof CompanionError ? error :
+            failRequest(error instanceof CompanionError ? error :
               new CompanionError('protocol', 'Could not decode the companion response.', { cause: error }))
           }
         },
       }
       this.pending = pending
       timer = deadline()
+      if (this.decoder?.hasPartialFrame) syncPartialTimer(true)
       this.writing = true
       void this.writer.write(packet).then(() => {
         this.writing = false
         written = true
-        complete()
+        settle()
       }, (error) => {
         this.writing = false
         this.failStream(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))

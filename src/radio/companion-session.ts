@@ -99,9 +99,24 @@ interface LockProvider {
 // Keep the same ownership lock as existing USB-only tabs.
 const companionOwnershipLock = 'packet-pigeon-usb-session'
 const defaultHandshakeRetryDelays = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000, 1000] as const
+const defaultContactTimeoutMs = 15_000
+const defaultContactInitialTimeoutMs = 5_000
+const defaultContactRetries = 2
+const defaultPartialFrameIdleMs = 300
+const contactProgressIntervalMs = 50
+const badStateErrorCode = 9
+const maxResyncIgnoredFrames = 1024
 const sleepCheckIntervalMs = 5_000
 const defaultSleepOvershootMs = 10_000
 const defaultPostSleepRecoveryWindowMs = 60_000
+const appNameBytes = new TextEncoder().encode('Packet Pigeon')
+
+function appStartCommand() {
+  const start = new Uint8Array(8 + appNameBytes.length)
+  start[0] = Command.appStart
+  start.set(appNameBytes, 8)
+  return start
+}
 
 const initial: CompanionSnapshot = {
   phase: 'idle', transport: null, error: null, device: null, contacts: [], channels: [], messages: [], progress: null,
@@ -123,6 +138,10 @@ export class CompanionSession {
   private readonly timeoutMs: number
   private readonly handshakeTimeoutMs: number
   private readonly handshakeRetryDelays: readonly number[]
+  private readonly contactTimeoutMs: number
+  private readonly contactInitialTimeoutMs: number
+  private readonly contactRetries: number
+  private readonly partialFrameIdleMs: number
   private readonly now: () => number
   private readonly sleepOvershootMs: number
   private readonly postSleepRecoveryWindowMs: number
@@ -165,6 +184,10 @@ export class CompanionSession {
     timeoutMs?: number
     handshakeTimeoutMs?: number
     handshakeRetryDelays?: readonly number[]
+    contactTimeoutMs?: number
+    contactInitialTimeoutMs?: number
+    contactRetries?: number
+    partialFrameIdleMs?: number
     now?: () => number
     sleepOvershootMs?: number
     postSleepRecoveryWindowMs?: number
@@ -179,6 +202,15 @@ export class CompanionSession {
     this.timeoutMs = options.timeoutMs ?? 5000
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? (options.timeoutMs !== undefined ? options.timeoutMs : 10_000)
     this.handshakeRetryDelays = options.handshakeRetryDelays ?? defaultHandshakeRetryDelays
+    this.contactTimeoutMs = options.contactTimeoutMs
+      ?? (options.timeoutMs !== undefined ? options.timeoutMs : defaultContactTimeoutMs)
+    this.contactInitialTimeoutMs = options.contactInitialTimeoutMs
+      ?? (options.timeoutMs !== undefined ? options.timeoutMs : defaultContactInitialTimeoutMs)
+    this.contactRetries = Math.max(0, options.contactRetries ?? defaultContactRetries)
+    this.partialFrameIdleMs = options.partialFrameIdleMs
+      ?? (options.timeoutMs !== undefined
+        ? Math.min(defaultPartialFrameIdleMs, Math.max(10, Math.floor(this.timeoutMs / 2)))
+        : defaultPartialFrameIdleMs)
     this.now = options.now ?? Date.now
     this.sleepOvershootMs = options.sleepOvershootMs ?? defaultSleepOvershootMs
     this.postSleepRecoveryWindowMs = options.postSleepRecoveryWindowMs
@@ -681,7 +713,7 @@ export class CompanionSession {
     link: SerialLink, radioKey: string, key: string, expectedRoute: { pathLength: number; pathHex: string },
     signal: AbortSignal,
   ) {
-    const contacts = await this.readContacts(link)
+    const contacts = await this.readContacts(link, undefined, signal)
     signal.throwIfAborted()
     const target = contacts.find((contact) => contact.publicKey === key)
     if (!target || target.type !== 2 || target.pathLength !== expectedRoute.pathLength || target.pathHex !== expectedRoute.pathHex) {
@@ -715,7 +747,7 @@ export class CompanionSession {
       const active = AbortSignal.any([signal, disconnected.signal])
       try {
         active.throwIfAborted()
-        const contacts = await this.readContacts(link)
+        const contacts = await this.readContacts(link, undefined, active)
         active.throwIfAborted()
         this.update({ contacts })
         // The companion's in-flight login match uses four key bytes.
@@ -1132,21 +1164,111 @@ export class CompanionSession {
       return result.policy
     })
   )
-  private async readContacts(link: SerialLink, progress?: (status: SyncProgress) => void) {
-    const contacts: CompanionContact[] = []
-    let total: number | null = null
-    await link.request(Uint8Array.of(Command.contacts), (frame) => {
-      if (total === null) {
-        expectResponse(frame, Response.contactsStart)
-        total = contactCount(frame)
-      } else {
-        expectResponse(frame, Response.contact, Response.contactsEnd)
-        if (frame[0] === Response.contactsEnd) return { value: undefined }
-        contacts.push(decodeContact(frame))
+  private async resyncUsbContacts(link: SerialLink, expectedKey = this.expectedKey) {
+    let ignoredPreSelf = 0
+    await link.request(appStartCommand(), (frame) => {
+      if (ignoredPreSelf < maxResyncIgnoredFrames && (
+        frame[0] === Response.contactsStart
+        || frame[0] === Response.contact
+        || frame[0] === Response.contactsEnd
+        || frame[0] === Response.deviceInfo
+        || (frame[0] === Response.ok && frame.length === 1)
+        || (frame[0] === Response.error && frame.length === 2 && frame[1] === badStateErrorCode)
+      )) {
+        ignoredPreSelf++
+        return undefined
       }
-      progress?.({ stage: 'contacts', completed: contacts.length, total })
+      expectResponse(frame, Response.selfInfo)
+      const capabilities = this.snapshot.device?.capabilities
+      if (capabilities) {
+        const self = decodeSelf(frame, capabilities)
+        if (expectedKey && self.publicKey !== expectedKey) {
+          throw new CompanionError(
+            'identity',
+            'The reconnected device belongs to a different radio. Use a connection button to choose the correct device.',
+          )
+        }
+      }
+      return { value: undefined }
+    }, {
+      timeoutMs: this.contactTimeoutMs,
+      partialFrameIdleMs: this.partialFrameIdleMs,
+      nonFatalFailure: true,
     })
-    return contacts
+  }
+
+  private async readContacts(
+    link: SerialLink,
+    progress?: (status: SyncProgress) => void,
+    signal?: AbortSignal,
+    expectedKey = this.expectedKey,
+  ) {
+    const usb = this.snapshot.transport === 'usb'
+    const maxAttempts = usb ? 1 + this.contactRetries : 1
+    for (let attemptIndex = 0; attemptIndex < maxAttempts; attemptIndex++) {
+      const retryable = usb && attemptIndex + 1 < maxAttempts
+      const contacts: CompanionContact[] = []
+      let total: number | null = null
+      try {
+        await link.request(Uint8Array.of(Command.contacts), (frame) => {
+          if (total === null) {
+            if (retryable && frame[0] === Response.error && frame.length === 2 && frame[1] === badStateErrorCode) {
+              throw new CompanionError('protocol', 'Companion contact sync was already in progress.')
+            }
+            expectResponse(frame, Response.contactsStart)
+            total = contactCount(frame)
+          } else {
+            expectResponse(frame, Response.contact, Response.contactsEnd)
+            if (frame[0] === Response.contactsEnd) {
+              if (contacts.length < total) {
+                progress?.({ stage: 'contacts', completed: contacts.length, total: contacts.length })
+              }
+              return { value: undefined }
+            }
+            contacts.push(decodeContact(frame))
+          }
+          progress?.({ stage: 'contacts', completed: contacts.length, total })
+          return undefined
+        }, usb ? {
+          initialTimeoutMs: retryable ? this.contactInitialTimeoutMs : this.contactTimeoutMs,
+          timeoutMs: this.contactTimeoutMs,
+          partialFrameIdleMs: this.partialFrameIdleMs,
+          nonFatalFailure: retryable,
+        } : undefined)
+        return contacts
+      } catch (error) {
+        const canRetry = retryable
+          && error instanceof CompanionError
+          && (error.code === 'timeout' || error.code === 'protocol')
+          && this.attempt?.link === link
+          && link.canReuse
+          && !signal?.aborted
+        if (!canRetry) {
+          if (error instanceof CompanionError) link.abort(error)
+          throw error
+        }
+        try {
+          await this.resyncUsbContacts(link, expectedKey)
+        } catch (resyncError) {
+          if (resyncError instanceof CompanionError && (resyncError.code === 'timeout' || resyncError.code === 'protocol')) {
+            link.abort(error)
+            throw error
+          }
+          if (resyncError instanceof CompanionError) link.abort(resyncError)
+          throw resyncError
+        }
+        if (this.attempt?.link !== link || !link.canReuse) {
+          const disconnected = new CompanionError('disconnected', 'The radio connection was closed.')
+          link.abort(disconnected)
+          throw disconnected
+        }
+        if (signal?.aborted) {
+          signal.throwIfAborted()
+        }
+        progress?.({ stage: 'contacts', completed: 0, total: null })
+      }
+    }
+    throw new CompanionError('timeout', `Companion command ${Command.contacts} timed out. Reconnect before retrying.`)
   }
 
   readonly addContact = async (radioKey: string, input: NewContact) => {
@@ -1235,7 +1357,7 @@ export class CompanionSession {
       })
       const request = AbortSignal.any([signal, abort.signal])
       try {
-        const contacts = await this.readContacts(link)
+        const contacts = await this.readContacts(link, undefined, request)
         request.throwIfAborted()
         if (!contacts.some(({ publicKey }) => publicKey === key)) throw new Error('The radio no longer has this contact.')
         const prefix = key.slice(0, 12)
@@ -1263,7 +1385,7 @@ export class CompanionSession {
       })
       const request = AbortSignal.any([signal, abort.signal])
       try {
-        const contacts = await this.readContacts(link)
+        const contacts = await this.readContacts(link, undefined, request)
         request.throwIfAborted()
         const matches = contacts.filter(({ publicKey }) => publicKey.startsWith(key.slice(0, width * 2)))
         const target = matches.find(({ publicKey }) => publicKey === key)
@@ -1297,7 +1419,7 @@ export class CompanionSession {
       })
       const request = AbortSignal.any([signal, abort.signal])
       try {
-        const contacts = await this.readContacts(link)
+        const contacts = await this.readContacts(link, undefined, request)
         request.throwIfAborted()
         const keys = [...new Set([...contacts.map(({ publicKey }) => publicKey), ...knownPublicKeys]
           .map((key) => key.toLowerCase()))]
@@ -1597,9 +1719,9 @@ export class CompanionSession {
         const connected = () => this.attempt?.link === link && this.snapshot.phase === 'ready'
         const { firmwareProtocolVersion: firmware, maxContacts: capacity } = this.snapshot.device!.capabilities
         results = await restoreBackupContacts(link, entries, signal, { ownKey: radioKey, firmware, capacity, connected,
-          readContacts: () => this.readContacts(link) })
+          readContacts: () => this.readContacts(link, undefined, signal) })
         if (connected() && results.some(({ status }) => status === 'saved')) {
-          this.update({ contacts: await this.readContacts(link) })
+          this.update({ contacts: await this.readContacts(link, undefined, signal) })
         }
       })
     } catch (error) {
@@ -1688,7 +1810,13 @@ export class CompanionSession {
         const connected = () => this.attempt?.link === link && this.snapshot.phase === 'ready'
         try {
           results = await restoreContactsAfterIdentity(link, before, contacts, signal,
-            { ownKey: expectedPublicKey, firmware, capacity, connected, readContacts: () => this.readContacts(link) },
+            {
+              ownKey: expectedPublicKey,
+              firmware,
+              capacity,
+              connected,
+              readContacts: () => this.readContacts(link, undefined, signal, expectedPublicKey),
+            },
             async () => {
               await syncMessages(expectedPublicKey, () => this.reserveReceipt(link, radioKey), signal)
               signal.throwIfAborted()
@@ -1699,7 +1827,7 @@ export class CompanionSession {
         }
       }, async (link) => {
         await syncMessages(radioKey, () => this.reserveReceipt(link, radioKey), signal)
-        before = await this.readContacts(link)
+        before = await this.readContacts(link, undefined, signal)
         signal.throwIfAborted()
       })
     } catch (error) {
@@ -1776,7 +1904,15 @@ export class CompanionSession {
     if (signal?.aborted) throw new Error('The direct-message command was cancelled before transmission.')
     this.directCommandPending = true
     try {
-      const contacts = await this.readContacts(link)
+      let contacts: readonly CompanionContact[]
+      try {
+        contacts = await this.readContacts(link, undefined, signal)
+      } catch (error) {
+        if (signal?.aborted && this.attempt === attempt && this.snapshot.phase === 'ready') {
+          throw new Error('The direct-message command was cancelled before transmission.')
+        }
+        throw error
+      }
       if (this.attempt !== attempt || this.snapshot.phase !== 'ready' || this.snapshot.device?.publicKey !== radioKey) {
         throw new Error('The radio disconnected before the message command could be sent.')
       }
@@ -1855,12 +1991,8 @@ export class CompanionSession {
           expectResponse(frame, Response.deviceInfo)
           return { value: decodeCapabilities(frame) }
         })
-    const appName = new TextEncoder().encode('Packet Pigeon')
-    const start = new Uint8Array(8 + appName.length)
-    start[0] = Command.appStart
-    start.set(appName, 8)
     let ignoredPreSelf = 0
-    const device = await link.request(start, (frame) => {
+    const device = await link.request(appStartCommand(), (frame) => {
       if (usb && ignoredPreSelf < 16 && (
         frame[0] === Response.deviceInfo || (frame[0] === Response.ok && frame.length === 1)
       )) {
@@ -1884,7 +2016,16 @@ export class CompanionSession {
       phase: 'syncing', progress: { stage: 'contacts', completed: 0, total: null },
     })
 
-    const contacts = await this.readContacts(link, (progress) => this.update({ progress }))
+    let lastProgressAt = this.now()
+    const contacts = await this.readContacts(link, (progress) => {
+      const now = this.now()
+      const isBoundary = progress.completed <= 1
+        || (progress.total !== null && progress.completed >= progress.total)
+      if (isBoundary || now - lastProgressAt >= contactProgressIntervalMs) {
+        lastProgressAt = now
+        this.update({ progress })
+      }
+    })
     if (this.attempt !== attempt) return
     const slots = capabilities.maxChannels
     this.update({ contacts, progress: { stage: 'channels', completed: 0, total: slots } })

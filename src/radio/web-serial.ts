@@ -61,8 +61,25 @@ export function encodeCommand(payload: Uint8Array) {
   return packet
 }
 
+// MeshCore fixed-size response payloads for codes 0x00..0x04:
+// 0x00 OK (1), 0x01 ERR (1 or 2), 0x02 CONTACTS_START (5), 0x03 CONTACT (148), 0x04 END_OF_CONTACTS (5).
+function isValidResponseLength(code: number, length: number) {
+  switch (code) {
+    case 0: return length === 1
+    case 1: return length === 1 || length === 2
+    case 2: return length === 5
+    case 3: return length === 148
+    case 4: return length === 5
+    default: return true
+  }
+}
+
 export class SerialFrameDecoder {
   private remainder = new Uint8Array()
+
+  get hasPartialFrame() {
+    return this.remainder.length > 0
+  }
 
   reset() {
     this.remainder = new Uint8Array()
@@ -87,8 +104,7 @@ export class SerialFrameDecoder {
         offset = start + 1
         continue
       }
-      // MeshCore RESP_CODE_OK (0x00) is strictly 1 byte; reject multi-byte 0x00 boot/UART noise.
-      if (bytes.length > start + 3 && bytes[start + 3] === 0 && length !== 1) {
+      if (bytes.length > start + 3 && !isValidResponseLength(bytes[start + 3], length)) {
         offset = start + 1
         continue
       }
