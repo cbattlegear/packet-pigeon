@@ -95,13 +95,20 @@ test('enables manual Bluetooth sync and preserves offline receipt retry', async 
   const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
   try {
     const { ChatPanel } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
-    const render = (phase, transport, { pending = false, syncing = false } = {}) => (
+    const key = 'ab'.repeat(32)
+    const render = (phase, transport, { pending = false, syncing = false, data = null } = {}) => (
       renderToStaticMarkup(createElement(ChatPanel, {
-        snapshot: { phase, transport, device: { publicKey: 'ab'.repeat(32) } },
+        snapshot: { phase, transport, device: { publicKey: key }, channels: data?.channels ?? [] },
         messageSync: {},
         messageStatus: { pending, syncing },
-        direct: {},
-        status: { key: null },
+        direct: { draft: () => '', inMemoryDraftIds: () => [] },
+        status: { key: data ? key : null, data },
+        observationSource: {
+          getSnapshot: () => ({ phase, transport, device: { publicKey: key }, channels: data?.channels ?? [] }),
+          subscribe: () => () => {},
+          subscribeToPushes: () => () => {},
+          readChannelObservationKey: async () => new Uint8Array(16),
+        },
         cacheSaving: false,
         active: true,
         preferences: defaultPreferences,
@@ -117,9 +124,12 @@ test('enables manual Bluetooth sync and preserves offline receipt retry', async 
     const bluetooth = render('ready', 'bluetooth')
     assert.doesNotMatch(button(bluetooth, 'Sync messages'), /\bdisabled\b/)
     assert.match(button(bluetooth, 'Sync messages'), /Messages sync automatically while connected/)
-    assert.match(bluetooth, /<details class="chat-sync-limits"><summary>Bluetooth sync limits<\/summary>/)
-    assert.match(bluetooth, /Bluetooth may truncate or drop messages/)
-    assert.match(bluetooth.replace(/\s+/g, ' '), /The radio removes each message from its queue before replying, so missing content cannot be recovered from the radio\./)
+    assert.doesNotMatch(bluetooth, /Bluetooth sync limits|chat-sync-limits|Bluetooth may truncate/)
+    const selectedBluetooth = render('ready', 'bluetooth', {
+      data: { contacts: [], channels: [{ index: 1, name: 'Test' }], messages: [], drafts: [], preferences: null },
+    })
+    assert.doesNotMatch(selectedBluetooth, /Bluetooth sync limits|chat-sync-limits|message-controls/)
+    assert.doesNotMatch(button(selectedBluetooth, 'Observe'), /\bdisabled\b/)
     assert.doesNotMatch(button(render('ready', 'usb'), 'Sync messages'), /\bdisabled\b/)
     assert.doesNotMatch(button(render('ready', 'bluetooth', { pending: true }), 'Retry saving and sync'), /\bdisabled\b/)
     assert.match(button(render('ready', 'bluetooth', { syncing: true }), 'Syncing messages…'), /\bdisabled\b/)

@@ -379,8 +379,10 @@ test('reports only durably saved receipts during each manual sync', async () => 
     }
   })
   const progress = []
+  const failedFlags = []
   sync.subscribe(() => {
-    const { syncing, receiptsSaved } = sync.getSnapshot()
+    const { syncing, receiptsSaved, saveFailed } = sync.getSnapshot()
+    failedFlags.push(saveFailed)
     if (syncing) progress.push(receiptsSaved)
   })
 
@@ -388,14 +390,17 @@ test('reports only durably saved receipts during each manual sync', async () => 
   await saving
   assert.equal(sync.getSnapshot().syncing, true)
   assert.equal(sync.getSnapshot().pending, true)
+  assert.equal(sync.getSnapshot().saveFailed, false)
   assert.equal(sync.getSnapshot().receiptsSaved, 0)
   assert.equal(source.calls, 1)
   releaseSave()
   await running
   assert.equal(sync.getSnapshot().syncing, false)
+  assert.equal(sync.getSnapshot().saveFailed, false)
   assert.equal(sync.getSnapshot().receiptsSaved, 2)
   assert.equal(source.calls, 3)
   assert.ok(progress.includes(0) && progress.includes(1) && progress.includes(2))
+  assert.equal(failedFlags.includes(true), false)
 
   await sync.sync()
   assert.equal(sync.getSnapshot().receiptsSaved, 0)
@@ -450,13 +455,22 @@ test('stops after a failed save and retries the same receipt before fetching ano
   await sync.sync()
   assert.equal(source.calls, 1)
   assert.equal(sync.getSnapshot().pending, true)
+  assert.equal(sync.getSnapshot().saveFailed, true)
   assert.equal(sync.getSnapshot().receiptsSaved, 0)
   assert.deepEqual(alerts, [])
   assert.match(sync.getSnapshot().error, /Disk unavailable/)
   source.snapshot.phase = 'idle'
+  const retryStates = []
+  const unsubscribeRetry = sync.subscribe(() => {
+    const { syncing, pending, saveFailed } = sync.getSnapshot()
+    retryStates.push({ syncing, pending, saveFailed })
+  })
   await sync.sync()
+  unsubscribeRetry()
+  assert.equal(retryStates.some(({ pending, saveFailed }) => pending && !saveFailed), false)
   assert.equal(source.calls, 1)
   assert.equal(sync.getSnapshot().pending, false)
+  assert.equal(sync.getSnapshot().saveFailed, false)
   assert.equal(sync.getSnapshot().receiptsSaved, 1)
   assert.equal(attempts[0].id, attempts[1].id)
   assert.deepEqual(alerts, [attempts[0].id])

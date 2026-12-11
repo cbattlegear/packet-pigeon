@@ -84,16 +84,18 @@ hardware has not been tested.
 
 Bluetooth syncs queued messages automatically, using the same message-waiting
 notification as USB. **Sync messages** is available for a recheck or retry.
-As with USB, each received response is saved before requesting the next. Each
-Bluetooth notification is treated as a complete companion frame. BLE firmware
-can split or drop responses that exceed the negotiated MTU, which Web Bluetooth
-does not expose. Queued text responses have no total length, so incomplete text
-can appear complete and cannot be reliably detected; fragments can also be
-mistaken for other frames. Responses recognized as malformed or unsupported are
-saved as raw bytes and stop sync; a dropped response can time out. The radio has
-already dequeued the receipt, so missing bytes cannot be recovered. USB and
-local network connections use frames with explicit lengths. Interruptions can
-still lose a receipt.
+As with USB and the local network, each received response is saved before
+requesting the next. MeshCore's BLE companion service negotiates full-frame
+GATT MTU so each GATT write or notification normally carries one companion
+frame, and interactive discovery, advert-path lookups, contact route/permission
+edits, path tracing, and channel observations work over Bluetooth. Because BLE
+GATT notifications do not carry `<`/`>` frame length headers and Web Bluetooth
+does not expose the negotiated ATT MTU, passive background advert caching runs
+only on length-framed USB and local-network connections so a split notification
+cannot persist a false discovery entry. Responses recognized as malformed or
+unsupported are saved as raw bytes and stop sync; a dropped response can time
+out. The radio has already dequeued the receipt, so missing bytes cannot be
+recovered, and interruptions can still lose a receipt.
 
 ## Wi-Fi and Ethernet companion session
 

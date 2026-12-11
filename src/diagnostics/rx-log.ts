@@ -1,6 +1,5 @@
 import { routeLabel, typeLabel } from '../radio/rx-packet.ts'
 import type { RxPacket } from '../radio/rx-packet.ts'
-import { framedTransport } from '../radio/transport.ts'
 import type { CompanionTransport } from '../radio/transport.ts'
 
 export const maxRxPackets = 500
@@ -13,8 +12,8 @@ export type CapturedPacket = {
 }
 
 export function matchingChannelObservations(selected: CapturedPacket, entries: readonly CapturedPacket[]) {
-  const valid = ({ packet, transport }: CapturedPacket) => framedTransport(transport)
-    && packet.status === 'decoded' && packet.header?.version === 1 && packet.header.typeCode === 5
+  const valid = ({ packet }: CapturedPacket) => packet.status === 'decoded'
+    && packet.header?.version === 1 && packet.header.typeCode === 5
     && packet.payload !== undefined && packet.payload.length >= 19 && (packet.payload.length - 3) % 16 === 0
     && packet.path?.hashes !== undefined
   if (!valid(selected)) return []
@@ -30,7 +29,6 @@ export function redactedDiagnostics(entries: readonly CapturedPacket[]) {
       direction: 'RX',
       receivedAt: new Date(time).toISOString(),
       transport,
-      possiblyTruncated: transport === 'bluetooth',
       type: packet.header ? typeLabel(packet.header) : null,
       route: packet.header ? routeLabel(packet.header) : null,
       payloadVersion: packet.header?.version ?? null,

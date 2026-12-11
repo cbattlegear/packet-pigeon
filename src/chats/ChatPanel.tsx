@@ -22,7 +22,6 @@ import { conversations, correlateChannelObservations, matchingChannelReceipts, m
 import type { Conversation } from './model.ts'
 import { ChatSearch } from './ChatSearch.tsx'
 import type { NamedRegion } from '../radio/channel-scope.ts'
-import { framedTransport } from '../radio/transport.ts'
 import { channelMentionNames, channelMentionQuery, channelMessageBody, channelReply, channelTextParts, insertChannelMention, isSelfMention, mentionableName } from './mentions.ts'
 import type { ChannelTextPart } from './mentions.ts'
 import { PathDetails } from '../paths/PathDetails.tsx'
@@ -262,7 +261,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
           }} />}
         </div>
         <div id="chat-inbox">
-          {(!live || !selected || loadError || snapshot.transport === 'bluetooth') && <div className="message-controls">
+          {(!live || !selected || loadError) && <div className="message-controls">
             {!live && (
               <label className="chat-radio">Cached radio
                 <select value={radioKey ?? ''} onChange={(event) => {
@@ -275,12 +274,6 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
             )}
             {loadError && <p role="alert">{loadError}</p>}
             {!selected && syncControl}
-            {snapshot.transport === 'bluetooth' && (
-              <details className="chat-sync-limits"><summary>Bluetooth sync limits</summary>
-                <p>Bluetooth may truncate or drop messages. The radio removes each message from its queue before replying, so
-                  missing content cannot be recovered from the radio. Use USB or the local network for safer sync.</p>
-              </details>
-            )}
           </div>}
           {radioKey && data && <>
             <ChatSearch key={radioKey} items={items} onOpen={chooseConversation} />
@@ -333,7 +326,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
               nodeBusy: cacheSaving || messageStatus.syncing || messageStatus.pending || status.activeId !== null,
               contacts: data.contacts, channels: live ? snapshot.channels : data.channels,
               readChannelKey: canSync && live && readChannelKey ? (channel) => readChannelKey(live, channel) : undefined,
-              observationSource, canObserve: Boolean(live && canSync && framedTransport(snapshot.transport)), regionNames,
+              observationSource, canObserve: Boolean(live && canSync), regionNames,
               pathNodes: live && live === radioKey && pathNodes ? pathNodes : [
                 ...data.contacts.map(({ publicKey, name, details }) => ({ publicKey, name, position: contactPosition(details) })),
                 ...mapPathNodes,
@@ -428,7 +421,7 @@ export function ChannelConversation({ snapshot, messageSync, messageStatus, dire
           contacts: conversationData.contacts,
           channels: live === radioKey ? snapshot.channels : conversationData.channels,
           readChannelKey: canSync && readChannelKey ? (entry) => readChannelKey(radioKey, entry) : undefined,
-          observationSource, canObserve: Boolean(live === radioKey && canSync && framedTransport(snapshot.transport)),
+          observationSource, canObserve: Boolean(live === radioKey && canSync),
           regionNames,
           pathNodes: live === radioKey && pathNodes ? pathNodes : [
             ...conversationData.contacts.map(({ publicKey, name, details }) =>

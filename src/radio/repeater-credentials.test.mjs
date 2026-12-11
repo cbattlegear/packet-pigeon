@@ -1,142 +1,132 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { webcrypto } from 'node:crypto'
-import { RepeaterCredentialVault, repeaterCredentialKey } from './repeater-credentials.ts'
+import { describe, it } from 'node:test'
+import {
+  RepeaterCredentialVault,
+  browserRepeaterCredentialVault,
+  hasSavedRepeaterCredential,
+  repeaterCredentialKey,
+} from './repeater-credentials.ts'
+
+const radioA = 'ab'.repeat(32)
+const radioB = 'cd'.repeat(32)
+const repeaterA = '11'.repeat(32)
+const repeaterB = '22'.repeat(32)
+const encoder = new TextEncoder()
 
 class MemoryStorage {
-  data = new Map()
-  getItem(key) { return this.data.get(key) ?? null }
-  setItem(key, value) { this.data.set(key, value) }
-  removeItem(key) { this.data.delete(key) }
+  values = new Map()
+  get length() { return this.values.size }
+  clear() { this.values.clear() }
+  getItem(key) { return this.values.has(key) ? this.values.get(key) : null }
+  key(index) { return Array.from(this.values.keys())[index] ?? null }
+  removeItem(key) { this.values.delete(key) }
+  setItem(key, value) { this.values.set(key, String(value)) }
 }
 
-class Locks {
-  tails = new Map()
-  request(key, options, action) {
-    const previous = this.tails.get(key) ?? Promise.resolve()
-    const next = previous.catch(() => {}).then(() => {
-      options.signal.throwIfAborted()
-      return action()
+class MemoryLocks {
+  tail = new Map()
+
+  request(name, optionsOrCallback, maybeCallback) {
+    const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback
+    const previous = this.tail.get(name) ?? Promise.resolve()
+    const run = previous.catch(() => {}).then(async () => {
+      options.signal?.throwIfAborted()
+      return await callback({ name, mode: 'exclusive' })
     })
-    this.tails.set(key, next)
-    return next.finally(() => { if (this.tails.get(key) === next) this.tails.delete(key) })
+    const settled = run.then(() => {}, () => {})
+    this.tail.set(name, settled.finally(() => {
+      if (this.tail.get(name) === settled) this.tail.delete(name)
+    }))
+    return run
   }
 }
 
-const radio = 'ab'.repeat(32)
-const repeater = 'cd'.repeat(32)
-const password = 'FixtureSecret!'
-const passphrase = 'Unique test passphrase 123'
-const signal = () => new AbortController().signal
+function hex(bytes) {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
 
-test('encrypted passwords persist by radio and repeater and authenticate their scope', async () => {
-  const storage = new MemoryStorage()
-  const locks = new Locks()
-  const vault = new RepeaterCredentialVault(storage, locks, webcrypto)
-  await vault.save(radio, repeater, password, passphrase, null, signal())
-  const key = repeaterCredentialKey(radio, repeater)
-  const stored = storage.getItem(key)
-  assert.equal(stored.includes(password), false)
-  assert.equal(stored.includes(passphrase), false)
-  assert.equal(vault.has(radio, repeater), true)
-  assert.equal(vault.has('ef'.repeat(32), repeater), false)
-  assert.equal(vault.has(radio, 'ef'.repeat(32)), false)
-  const reloaded = new RepeaterCredentialVault(storage, locks, webcrypto)
-  assert.equal(await reloaded.unlock(radio, repeater, passphrase, signal()), password)
-  await assert.rejects(reloaded.unlock(radio, repeater, 'wrong passphrase', signal()), /incorrect or.*damaged/)
-  storage.setItem(repeaterCredentialKey(radio, 'ef'.repeat(32)), stored)
-  await assert.rejects(reloaded.unlock(radio, 'ef'.repeat(32), passphrase, signal()), /incorrect or.*damaged/)
-  const record = JSON.parse(stored)
-  record.ciphertext = `${record.ciphertext[0] === '0' ? '1' : '0'}${record.ciphertext.slice(1)}`
-  storage.setItem(key, JSON.stringify(record))
-  await assert.rejects(reloaded.unlock(radio, repeater, passphrase, signal()), /incorrect or.*damaged/)
-  storage.setItem(key, '{invalid')
-  await assert.rejects(reloaded.unlock(radio, repeater, passphrase, signal()), /damaged or unsupported/)
-  await reloaded.forget(radio, repeater, storage.getItem(key), signal())
-  assert.equal(reloaded.has(radio, repeater), false)
-  await assert.rejects(reloaded.unlock(radio, repeater, passphrase, signal()), /No encrypted password/)
-})
-
-test('rejects invalid input without writing and preserves a saved password on failed replacement', async () => {
-  const storage = new MemoryStorage()
-  const vault = new RepeaterCredentialVault(storage, new Locks(), webcrypto)
-  for (const invalid of ['', 'a'.repeat(16), 'secret\0', '\ud800']) {
-    await assert.rejects(vault.save(radio, repeater, invalid, passphrase, null, signal()), /repeater password/)
-  }
-  await assert.rejects(vault.save(radio, repeater, password, 'short', null, signal()), /passphrase/)
-  assert.equal(vault.has(radio, repeater), false)
-  await vault.save(radio, repeater, password, passphrase, null, signal())
-  const before = storage.getItem(repeaterCredentialKey(radio, repeater))
-  await assert.rejects(vault.save(radio, repeater, password, 'short', before, signal()), /passphrase/)
-  assert.equal(storage.getItem(repeaterCredentialKey(radio, repeater)), before)
-  await assert.rejects(vault.save(radio, repeater, password, passphrase, null, signal()), /changed in another tab/)
-  await assert.rejects(vault.forget(radio, repeater, 'stale', signal()), /changed in another tab/)
-  assert.equal(storage.getItem(repeaterCredentialKey(radio, repeater)), before)
-})
-
-test('concurrent changes are not deleted and abort prevents a delayed replacement', async () => {
-  const storage = new MemoryStorage()
-  const locks = new Locks()
-  const normal = new RepeaterCredentialVault(storage, locks, webcrypto)
-  await normal.save(radio, repeater, password, passphrase, null, signal())
-  const original = storage.getItem(repeaterCredentialKey(radio, repeater))
-  let release
-  let started
-  const entered = new Promise((resolve) => { started = resolve })
-  const gate = new Promise((resolve) => { release = resolve })
-  const delayedCrypto = {
-    getRandomValues: (bytes) => webcrypto.getRandomValues(bytes),
-    subtle: new Proxy(webcrypto.subtle, { get(target, name) {
-      if (name === 'deriveKey') return async (...args) => { started(); await gate; return target.deriveKey(...args) }
-      const property = Reflect.get(target, name, target)
-      return typeof property === 'function' ? property.bind(target) : property
-    } }),
-  }
-  const vault = new RepeaterCredentialVault(storage, locks, delayedCrypto)
-  const saving = vault.save(radio, repeater, 'NewSecret!', passphrase, original, signal())
-  await entered
-  const forgetting = vault.forget(radio, repeater, original, signal())
-  release()
-  await saving
-  await assert.rejects(forgetting, /changed in another tab/)
-  assert.equal(await normal.unlock(radio, repeater, passphrase, signal()), 'NewSecret!')
-
-  const before = storage.getItem(repeaterCredentialKey(radio, repeater))
-  let releaseAgain
-  let startedAgain
-  const enteredAgain = new Promise((resolve) => { startedAgain = resolve })
-  const gateAgain = new Promise((resolve) => { releaseAgain = resolve })
-  const secondCrypto = {
-    getRandomValues: (bytes) => webcrypto.getRandomValues(bytes),
-    subtle: new Proxy(webcrypto.subtle, { get(target, name) {
-      if (name === 'deriveKey') return async (...args) => { startedAgain(); await gateAgain; return target.deriveKey(...args) }
-      const property = Reflect.get(target, name, target)
-      return typeof property === 'function' ? property.bind(target) : property
-    } }),
-  }
-  const controller = new AbortController()
-  const replacing = new RepeaterCredentialVault(storage, locks, secondCrypto)
-    .save(radio, repeater, password, passphrase, before, controller.signal)
-  await enteredAgain
-  controller.abort(new Error('Stopped'))
-  releaseAgain()
-  await assert.rejects(replacing, /Stopped/)
-  assert.equal(storage.getItem(repeaterCredentialKey(radio, repeater)), before)
-
-  const interruptedCrypto = {
-    getRandomValues: (bytes) => webcrypto.getRandomValues(bytes),
-    subtle: new Proxy(webcrypto.subtle, { get(target, name) {
-      if (name === 'encrypt') return async (...args) => {
-        storage.removeItem(repeaterCredentialKey(radio, repeater))
-        return target.encrypt(...args)
-      }
-      const property = Reflect.get(target, name, target)
-      return typeof property === 'function' ? property.bind(target) : property
-    } }),
-  }
-  await assert.rejects(
-    new RepeaterCredentialVault(storage, locks, interruptedCrypto).save(radio, repeater, password, passphrase, before, signal()),
-    /changed while saving/,
+async function seedLegacyRecord(storage, radioKey, contactKey, password, passphrase) {
+  const key = repeaterCredentialKey(radioKey, contactKey)
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16))
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
+  const material = await globalThis.crypto.subtle.importKey(
+    'raw', encoder.encode(passphrase), 'PBKDF2', false, ['deriveKey'],
   )
-  assert.equal(storage.getItem(repeaterCredentialKey(radio, repeater)), null)
+  const cipherKey = await globalThis.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 600_000, hash: 'SHA-256' }, material,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+  )
+  const ciphertext = new Uint8Array(await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: encoder.encode(key) }, cipherKey, encoder.encode(password),
+  ))
+  const raw = JSON.stringify({ version: 1, salt: hex(salt), iv: hex(iv), ciphertext: hex(ciphertext) })
+  storage.setItem(key, raw)
+  return raw
+}
+
+describe('legacy repeater credential vault', () => {
+  it('checks existence safely without Web Crypto and unlocks scoped v1 records', async () => {
+    const storage = new MemoryStorage()
+    const vault = new RepeaterCredentialVault(storage, new MemoryLocks(), globalThis.crypto)
+    const signal = new AbortController().signal
+
+    assert.equal(hasSavedRepeaterCredential(radioA, repeaterA, storage), false)
+    assert.equal(hasSavedRepeaterCredential(radioA, repeaterA, {
+      getItem() { throw new Error('Site storage is blocked') },
+    }), false)
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() { throw new DOMException('Site storage is blocked', 'SecurityError') },
+    })
+    try {
+      assert.equal(hasSavedRepeaterCredential(radioA, repeaterA), false)
+      assert.throws(() => browserRepeaterCredentialVault(), /requires site storage and browser tab coordination/)
+    } finally {
+      if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
+      else delete globalThis.localStorage
+    }
+    assert.equal('save' in vault, false)
+
+    const raw = await seedLegacyRecord(storage, radioA, repeaterA, 'admin-secret', 'correct horse battery')
+    assert.equal(hasSavedRepeaterCredential(radioA.toUpperCase(), repeaterA.toUpperCase(), storage), true)
+    assert.equal(raw.includes('admin-secret'), false)
+    assert.equal(vault.has(radioA, repeaterA), true)
+    assert.equal(vault.has(radioB, repeaterA), false)
+    assert.equal(vault.has(radioA, repeaterB), false)
+
+    assert.equal(await vault.unlock(radioA.toUpperCase(), repeaterA.toUpperCase(), 'correct horse battery', signal), 'admin-secret')
+    await assert.rejects(() => vault.unlock(radioA, repeaterA, 'wrong passphrase!', signal), /passphrase is incorrect/)
+    await assert.rejects(() => vault.unlock(radioB, repeaterA, 'correct horse battery', signal), /No encrypted password/)
+
+    storage.setItem(repeaterCredentialKey(radioB, repeaterA), raw)
+    await assert.rejects(() => vault.unlock(radioB, repeaterA, 'correct horse battery', signal), /passphrase is incorrect|damaged/)
+  })
+
+  it('rejects malformed or tampered legacy records and coordinates deletion across tabs', async () => {
+    const storage = new MemoryStorage()
+    const locks = new MemoryLocks()
+    const vault = new RepeaterCredentialVault(storage, locks, globalThis.crypto)
+    const signal = new AbortController().signal
+    const key = repeaterCredentialKey(radioA, repeaterA)
+
+    const original = await seedLegacyRecord(storage, radioA, repeaterA, 'guest1', 'first valid passphrase')
+    const replacement = await seedLegacyRecord(storage, radioA, repeaterA, 'guest2', 'second valid passphrase')
+    await assert.rejects(() => vault.forget(radioA, repeaterA, original, signal), /changed in another tab/)
+    assert.equal(storage.getItem(key), replacement)
+
+    const parsed = JSON.parse(replacement)
+    const flipped = (Number.parseInt(parsed.ciphertext.slice(0, 2), 16) ^ 0xff).toString(16).padStart(2, '0')
+    storage.setItem(key, JSON.stringify({ ...parsed, ciphertext: flipped + parsed.ciphertext.slice(2) }))
+    await assert.rejects(() => vault.unlock(radioA, repeaterA, 'second valid passphrase', signal), /passphrase is incorrect|damaged/)
+
+    storage.setItem(key, '{"version":2}')
+    await assert.rejects(() => vault.unlock(radioA, repeaterA, 'second valid passphrase', signal), /damaged or unsupported/)
+
+    const withoutCrypto = new RepeaterCredentialVault(storage, locks, undefined)
+    await assert.rejects(() => withoutCrypto.unlock(radioA, repeaterA, 'second valid passphrase', signal), /requires Web Crypto/)
+    await withoutCrypto.forget(radioA, repeaterA, '{"version":2}', signal)
+    assert.equal(vault.has(radioA, repeaterA), false)
+  })
 })

@@ -9,31 +9,35 @@ export function repeaterCredentialKey(radioKey: string, contactKey: string) {
   return `${prefix}${contactPublicKey(radioKey)}:${contactPublicKey(contactKey)}`
 }
 
-function hex(bytes: Uint8Array) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+export function hasSavedRepeaterCredential(
+  radioKey: string,
+  contactKey: string,
+  storage?: Pick<Storage, 'getItem'> | null,
+) {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage
+    return store?.getItem(repeaterCredentialKey(radioKey, contactKey)) != null
+  } catch {
+    return false
+  }
 }
 
 function fromHex(value: string) {
   return Uint8Array.from(value.match(/../g)!, (part) => Number.parseInt(part, 16))
 }
 
-function passphraseBytes(passphrase: string, creating: boolean) {
+function passphraseBytes(passphrase: string) {
   const length = [...passphrase].length
   const bytes = encoder.encode(passphrase)
-  if (length < (creating ? 12 : 1) || length > 1024 || decoder.decode(bytes) !== passphrase) {
-    bytes.fill(0)
-    throw new Error(creating
-      ? 'Use a passphrase of 12 to 1024 valid characters.'
-      : 'Enter the passphrase used to save this password.')
+  let valid = false
+  try {
+    valid = length >= 1 && length <= 1024 && decoder.decode(bytes) === passphrase
+  } catch {
+    valid = false
   }
-  return bytes
-}
-
-function passwordBytes(password: string) {
-  const bytes = encoder.encode(password)
-  if (!bytes.length || bytes.length > 15 || bytes.includes(0) || decoder.decode(bytes) !== password) {
+  if (!valid) {
     bytes.fill(0)
-    throw new Error('Enter a nonempty repeater password of at most 15 valid UTF-8 bytes without a null character.')
+    throw new Error('Enter the passphrase used to save this password.')
   }
   return bytes
 }
@@ -58,11 +62,15 @@ function parseRecord(value: string): CredentialRecord {
 }
 
 export class RepeaterCredentialVault {
-  private readonly storage: Storage
-  private readonly locks: LockManager
-  private readonly cryptography: Crypto
+  private readonly storage: Pick<Storage, 'getItem' | 'removeItem'>
+  private readonly locks: Pick<LockManager, 'request'>
+  private readonly cryptography: Pick<Crypto, 'subtle'> | undefined
 
-  constructor(storage: Storage, locks: LockManager, cryptography: Crypto) {
+  constructor(
+    storage: Pick<Storage, 'getItem' | 'removeItem'>,
+    locks: Pick<LockManager, 'request'>,
+    cryptography?: Pick<Crypto, 'subtle'>,
+  ) {
     this.storage = storage
     this.locks = locks
     this.cryptography = cryptography
@@ -77,43 +85,23 @@ export class RepeaterCredentialVault {
   }
 
   private async derive(passphrase: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>) {
+    if (!this.cryptography?.subtle) {
+      throw new Error('Encrypted password recovery requires Web Crypto and browser tab coordination.')
+    }
     const material = await this.cryptography.subtle.importKey('raw', passphrase, 'PBKDF2', false, ['deriveKey'])
     return this.cryptography.subtle.deriveKey(
       { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, material,
-      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+      { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
     )
   }
 
-  async save(radioKey: string, contactKey: string, password: string, passphrase: string, expected: string | null, signal: AbortSignal) {
-    const key = repeaterCredentialKey(radioKey, contactKey)
-    const plain = passwordBytes(password)
-    let pass: Uint8Array<ArrayBuffer> | undefined
-    try {
-      const passBytes = passphraseBytes(passphrase, true)
-      pass = passBytes
-      await this.locks.request(key, { signal }, async () => {
-        signal.throwIfAborted()
-        if (this.storage.getItem(key) !== expected) {
-          throw new Error('The saved password changed in another tab. Review it before trying again.')
-        }
-        const salt = this.cryptography.getRandomValues(new Uint8Array(16))
-        const iv = this.cryptography.getRandomValues(new Uint8Array(12))
-        const cipherKey = await this.derive(passBytes, salt)
-        const ciphertext = new Uint8Array(await this.cryptography.subtle.encrypt(
-          { name: 'AES-GCM', iv, additionalData: encoder.encode(key) }, cipherKey, plain,
-        ))
-        signal.throwIfAborted()
-        if (this.storage.getItem(key) !== expected) {
-          throw new Error('The saved password changed while saving. Review it before trying again.')
-        }
-        this.storage.setItem(key, JSON.stringify({ version: 1, salt: hex(salt), iv: hex(iv), ciphertext: hex(ciphertext) }))
-      })
-    } finally { plain.fill(0); pass?.fill(0) }
-  }
-
   async unlock(radioKey: string, contactKey: string, passphrase: string, signal: AbortSignal) {
+    if (!this.cryptography?.subtle) {
+      throw new Error('Encrypted password recovery requires Web Crypto and browser tab coordination.')
+    }
+    const subtle = this.cryptography.subtle
     const key = repeaterCredentialKey(radioKey, contactKey)
-    const pass = passphraseBytes(passphrase, false)
+    const pass = passphraseBytes(passphrase)
     try {
       return await this.locks.request(key, { signal }, async () => {
         signal.throwIfAborted()
@@ -123,7 +111,7 @@ export class RepeaterCredentialVault {
         const cipherKey = await this.derive(pass, fromHex(record.salt))
         let plain: Uint8Array<ArrayBuffer>
         try {
-          plain = new Uint8Array(await this.cryptography.subtle.decrypt(
+          plain = new Uint8Array(await subtle.decrypt(
             { name: 'AES-GCM', iv: fromHex(record.iv), additionalData: encoder.encode(key) },
             cipherKey, fromHex(record.ciphertext),
           ))
@@ -135,7 +123,14 @@ export class RepeaterCredentialVault {
         }
         try {
           signal.throwIfAborted()
-          return decoder.decode(plain)
+          if (!plain.length || plain.length > 15 || plain.includes(0)) {
+            throw new Error('The saved encrypted password is damaged or unsupported.')
+          }
+          let password: string
+          try { password = decoder.decode(plain) } catch {
+            throw new Error('The saved encrypted password is damaged or unsupported.')
+          }
+          return password
         } finally { plain.fill(0) }
       })
     } finally { pass.fill(0) }
@@ -154,8 +149,14 @@ export class RepeaterCredentialVault {
 }
 
 export function browserRepeaterCredentialVault() {
-  if (!globalThis.crypto?.subtle || !globalThis.navigator?.locks) {
-    throw new Error('Encrypted password storage requires Web Crypto and browser tab coordination.')
+  let storage: Storage | undefined
+  try { storage = globalThis.localStorage } catch { storage = undefined }
+  let locks: LockManager | undefined
+  try { locks = globalThis.navigator?.locks } catch { locks = undefined }
+  let cryptography: Crypto | undefined
+  try { cryptography = globalThis.crypto } catch { cryptography = undefined }
+  if (!storage || !locks) {
+    throw new Error('Encrypted password recovery requires site storage and browser tab coordination.')
   }
-  return new RepeaterCredentialVault(globalThis.localStorage, globalThis.navigator.locks, globalThis.crypto)
+  return new RepeaterCredentialVault(storage, locks, cryptography)
 }

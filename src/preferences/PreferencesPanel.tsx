@@ -68,7 +68,7 @@ export function PreferencesPanel({ preferences, saveFailed, update, wake, notifi
         <label className="preference-check">
           <input type="checkbox" checked={preferences.discoveredContactAlerts}
             onChange={(event) => update('discoveredContactAlerts', event.currentTarget.checked)} />
-          Alert for newly discovered contacts (USB)
+          Alert for newly discovered contacts
         </label>
         <label className="preference-check">
           <input type="checkbox" checked={preferences.fullStorageAlerts}

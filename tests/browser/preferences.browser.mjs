@@ -280,7 +280,7 @@ test('discovery and full-storage alerts retain their radio across a switch and o
   const page = await context.newPage()
   page.setDefaultTimeout(10000)
   await page.goto(`${url}#settings`)
-  await page.getByLabel('Alert for newly discovered contacts (USB)').check()
+  await page.getByLabel('Alert for newly discovered contacts').check()
   await page.getByLabel('Alert when radio contact or channel storage is full').check()
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()

@@ -18,6 +18,7 @@ type Status = {
   receiptsSaved: number
   error: string | null
   pending: boolean
+  saveFailed: boolean
   key: RadioKey | null
   data: RadioData | null
 }
@@ -57,7 +58,7 @@ export class MessageSync {
   private pendingReceipt?: PendingReceipt
   private loadVersion = 0
   private stopAutomaticSync?: () => void
-  private status: Status = { syncing: false, receiptsSaved: 0, error: null, pending: false, key: null, data: null }
+  private status: Status = { syncing: false, receiptsSaved: 0, error: null, pending: false, saveFailed: false, key: null, data: null }
 
   constructor(source: MessageSource, openStorage = openRadioStorage, cacheReady = () => true) {
     this.source = source
@@ -106,7 +107,10 @@ export class MessageSync {
           return false
         }
         void this.syncMessages(undefined, continueDraining).catch((error: unknown) => {
-          this.update({ error: error instanceof Error ? error.message : 'Could not sync messages.' })
+          this.update({
+            error: error instanceof Error ? error.message : 'Could not sync messages.',
+            saveFailed: this.pendingReceipt !== undefined,
+          })
         }).finally(() => {
           running = false
           if (generation === current) blocked = this.status.error !== null
@@ -166,7 +170,7 @@ export class MessageSync {
     const version = ++this.loadVersion
     try {
       const key = radioKeyFromPublicKey(publicKey)
-      this.update({ key, data: null })
+      if (this.status.key !== key) this.update({ key, data: null })
       const storage = await this.openStorage()
       try {
         const data = await storage.read(key)
@@ -187,7 +191,7 @@ export class MessageSync {
     await storage.update(pending.key, { messages: [pending.message] })
     this.pendingReceipt = undefined
     pending.release()
-    this.update({ pending: false, receiptsSaved: this.status.receiptsSaved + 1 })
+    this.update({ pending: false, saveFailed: false, receiptsSaved: this.status.receiptsSaved + 1 })
     const data = await storage.read(pending.key)
     if (data) for (const listener of this.receiptListeners) listener(pending.key, pending.message, data)
     return pending.message.receipt !== undefined
@@ -219,7 +223,7 @@ export class MessageSync {
       const publicKey = maintenance?.publicKey ?? (snapshot.phase === 'ready' ? snapshot.device?.publicKey : undefined)
       if (!publicKey) throw new Error('Connect a radio before syncing messages.')
       const key = radioKeyFromPublicKey(publicKey)
-      this.update({ key, data: null })
+      if (this.status.key !== key) this.update({ key, data: null })
       const cached = await storage.read(key)
       if (this.status.key === key) this.update({ data: cached })
       while (true) {
@@ -258,11 +262,14 @@ export class MessageSync {
         if (failed) throw requestError
       }
     } catch (error) {
-      this.update({ error: error instanceof Error ? error.message : 'Could not sync messages.' })
+      this.update({
+        error: error instanceof Error ? error.message : 'Could not sync messages.',
+        saveFailed: this.pendingReceipt !== undefined,
+      })
     } finally {
       storage?.close()
-      this.update({ syncing: false })
-      if (!maintenance && this.status.key) await this.load(this.status.key)
+      this.update({ syncing: false, saveFailed: this.pendingReceipt !== undefined })
+      if (!maintenance && !this.status.syncing && this.status.key) await this.load(this.status.key)
     }
   }
 }
