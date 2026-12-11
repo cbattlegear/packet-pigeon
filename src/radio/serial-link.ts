@@ -14,17 +14,31 @@ interface PendingCommand {
   matchesPush?: (frame: Uint8Array) => boolean
 }
 
+export interface SerialLinkOptions {
+  readonly now?: () => number
+  readonly sleepOvershootMs?: number
+  readonly onSleepWake?: (now: number) => void
+}
+
+const defaultSleepOvershootMs = 10_000
+
 export class SerialLink {
   private readonly port: CompanionLinkPort
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>
-  private readonly onPush: (frame: Uint8Array) => void
-  private readonly onError: (error: CompanionError) => void
+  private onPush: (frame: Uint8Array) => void
+  private onError: (error: CompanionError) => void
   private readonly reading: Promise<void>
   private readonly timeoutMs: number
   private readonly transport: CompanionTransport
+  private readonly decoder: SerialFrameDecoder | null
+  private readonly now: () => number
+  private readonly sleepOvershootMs: number
+  private readonly onSleepWake?: (now: number) => void
   private pending?: PendingCommand
-  private stopped = false
+  private halted = false
+  private closed = false
+  private writing = false
   private closing?: Promise<void>
 
   constructor(
@@ -33,6 +47,7 @@ export class SerialLink {
     onPush: (frame: Uint8Array) => void,
     onError: (error: CompanionError) => void,
     transport: CompanionTransport = 'usb',
+    options: SerialLinkOptions = {},
   ) {
     if (!port.readable || !port.writable) {
       throw new CompanionError('open-failed', 'The radio connection did not expose both streams.')
@@ -42,6 +57,10 @@ export class SerialLink {
     this.onError = onError
     this.timeoutMs = timeoutMs
     this.transport = transport
+    this.decoder = transport === 'bluetooth' ? null : new SerialFrameDecoder()
+    this.now = options.now ?? Date.now
+    this.sleepOvershootMs = options.sleepOvershootMs ?? defaultSleepOvershootMs
+    this.onSleepWake = options.onSleepWake
     this.writer = port.writable.getWriter()
     try {
       this.reader = port.readable.getReader()
@@ -53,28 +72,65 @@ export class SerialLink {
     this.reading = this.read()
   }
 
+  get canReuse() {
+    return this.transport === 'usb' && !this.closed && !this.closing && !this.writing
+  }
+
+  canRetain(code: CompanionError['code']) {
+    return this.transport === 'usb' && !this.closed && !this.closing && (code === 'protocol' || !this.writing)
+  }
+
+  halt() {
+    if (this.closed) return
+    this.halted = true
+    this.pending?.reject(new CompanionError('disconnected', 'The radio connection was reset.'))
+  }
+
+  reset(
+    onPush?: (frame: Uint8Array) => void,
+    onError?: (error: CompanionError) => void,
+  ) {
+    if (!this.canReuse) {
+      throw new CompanionError('disconnected', 'The radio connection cannot be reused.')
+    }
+    this.pending = undefined
+    this.decoder?.reset()
+    if (onPush) this.onPush = onPush
+    if (onError) this.onError = onError
+    this.halted = false
+  }
+
   private readonly onDisconnect = () => {
-    this.fail(new CompanionError('disconnected', 'The radio disconnected.'))
+    this.failStream(new CompanionError('disconnected', 'The radio disconnected.'))
   }
 
   private fail(error: CompanionError) {
-    if (this.stopped) return
-    this.stopped = true
+    if (this.halted || this.closed) return
+    this.halted = true
     this.pending?.reject(error)
     this.onError(error)
   }
 
+  private failStream(error: CompanionError) {
+    if (this.closed) return
+    const alreadyHalted = this.halted
+    this.closed = true
+    this.halted = true
+    this.pending?.reject(error)
+    if (!alreadyHalted) this.onError(error)
+  }
+
   private async read() {
-    const decoder = this.transport === 'bluetooth' ? null : new SerialFrameDecoder()
     try {
-      while (!this.stopped) {
+      while (!this.closed) {
         const { done, value } = await this.reader.read()
         if (done) {
           this.onDisconnect()
           return
         }
-        for (const frame of decoder ? decoder.read(value) : value.length ? [value] : []) {
-          if (this.stopped) return
+        for (const frame of this.decoder ? this.decoder.read(value) : value.length ? [value] : []) {
+          if (this.closed) return
+          if (this.halted) continue
           if (frame[0] >= 0x80) {
             const pending = this.pending
             if (pending?.matchesPush?.(frame)) pending.receive(frame)
@@ -83,7 +139,7 @@ export class SerialLink {
         }
       }
     } catch (error) {
-      this.fail(new CompanionError('serial-io', 'Could not read from the radio.', { cause: error }))
+      this.failStream(new CompanionError('serial-io', 'Could not read from the radio.', { cause: error }))
     } finally {
       this.reader.releaseLock()
     }
@@ -94,22 +150,42 @@ export class SerialLink {
     receive: (frame: Uint8Array) => { value: T } | undefined,
     matchesPush?: (frame: Uint8Array) => boolean,
   ): Promise<T> {
-    if (this.stopped) return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
-    if (this.pending) return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
+    if (this.halted || this.closed) {
+      return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
+    }
+    if (this.pending || this.writing) {
+      return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
+    }
     const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
 
     return new Promise((resolve, reject) => {
       let written = false
+      let extendedAfterSleep = false
       let result: { value: T } | undefined
       let timer: ReturnType<typeof setTimeout>
+      let expectedFireAt = 0
       const clear = () => {
         clearTimeout(timer)
         this.pending = undefined
       }
-      const deadline = () => setTimeout(() => {
-        // A late reply cannot be distinguished from the next command's reply.
-        this.fail(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
-      }, this.timeoutMs)
+      const deadline = () => {
+        expectedFireAt = this.now() + this.timeoutMs
+        return setTimeout(() => {
+          if (this.transport === 'usb') {
+            const current = this.now()
+            if (current - expectedFireAt >= this.sleepOvershootMs) {
+              this.onSleepWake?.(current)
+              if (!extendedAfterSleep) {
+                extendedAfterSleep = true
+                timer = deadline()
+                return
+              }
+            }
+          }
+          // A late reply cannot be distinguished from the next command's reply.
+          this.fail(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
+        }, this.timeoutMs)
+      }
       const complete = () => {
         if (written && result && this.pending === pending) {
           clear()
@@ -140,29 +216,149 @@ export class SerialLink {
       }
       this.pending = pending
       timer = deadline()
+      this.writing = true
       void this.writer.write(packet).then(() => {
+        this.writing = false
         written = true
         complete()
       }, (error) => {
-        this.fail(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
+        this.writing = false
+        this.failStream(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
       })
     })
   }
 
-  async sendWithoutReply(command: Uint8Array) {
-    if (this.stopped) throw new CompanionError('disconnected', 'The radio connection is closed.')
-    if (this.pending) throw new CompanionError('protocol', 'A companion command is already pending.')
+  probe<T>(
+    command: Uint8Array,
+    receive: (frame: Uint8Array) => { value: T } | undefined,
+    options: { timeoutMs: number; retryDelays: readonly number[] },
+  ): Promise<T> {
+    if (this.halted || this.closed) {
+      return Promise.reject(new CompanionError('disconnected', 'The radio connection is closed.'))
+    }
+    if (this.pending || this.writing) {
+      return Promise.reject(new CompanionError('protocol', 'A companion command is already pending.'))
+    }
     const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
+    const windowMs = options.timeoutMs
+
+    return new Promise((resolve, reject) => {
+      let attemptIndex = 0
+      let writingProbe = false
+      let extendedAfterSleep = false
+      let result: { value: T } | undefined
+      let retryTimer: ReturnType<typeof setTimeout> | undefined
+      let deadlineTimer: ReturnType<typeof setTimeout>
+      let deadlineAt = this.now() + windowMs
+      let expectedDeadlineFireAt = deadlineAt
+
+      const clear = () => {
+        clearTimeout(retryTimer)
+        clearTimeout(deadlineTimer)
+        this.pending = undefined
+      }
+      const complete = () => {
+        if (!writingProbe && result && this.pending === pending) {
+          clear()
+          resolve(result.value)
+        }
+      }
+      const scheduleNextProbe = () => {
+        if (this.pending !== pending || result || writingProbe) return
+        if (attemptIndex >= options.retryDelays.length) return
+        const delay = options.retryDelays[attemptIndex]
+        const remaining = deadlineAt - this.now()
+        if (delay >= remaining) return
+        attemptIndex++
+        clearTimeout(retryTimer)
+        retryTimer = setTimeout(() => {
+          if (this.pending !== pending || result) return
+          if (this.now() >= deadlineAt) return
+          writeProbe()
+        }, delay)
+      }
+      const armDeadline = (durationMs: number) => {
+        expectedDeadlineFireAt = this.now() + durationMs
+        return setTimeout(() => {
+          if (this.transport === 'usb') {
+            const current = this.now()
+            if (current - expectedDeadlineFireAt >= this.sleepOvershootMs) {
+              this.onSleepWake?.(current)
+              if (!extendedAfterSleep) {
+                extendedAfterSleep = true
+                attemptIndex = 0
+                deadlineAt = current + windowMs
+                deadlineTimer = armDeadline(windowMs)
+                if (!writingProbe && !result) writeProbe()
+                return
+              }
+            }
+          }
+          this.fail(new CompanionError('timeout', `Companion command ${command[0]} timed out. Reconnect before retrying.`))
+        }, durationMs)
+      }
+      const writeProbe = () => {
+        if (this.pending !== pending || result || writingProbe) return
+        writingProbe = true
+        this.writing = true
+        void this.writer.write(packet).then(() => {
+          this.writing = false
+          writingProbe = false
+          if (this.pending !== pending) return
+          if (result) {
+            complete()
+            return
+          }
+          scheduleNextProbe()
+        }, (error) => {
+          this.writing = false
+          writingProbe = false
+          this.failStream(new CompanionError('serial-io', 'Could not write to the radio.', { cause: error }))
+        })
+      }
+      const pending: PendingCommand = {
+        reject: (error) => {
+          clear()
+          reject(error)
+        },
+        receive: (frame) => {
+          try {
+            if (result) return
+            const decoded = receive(frame)
+            if (!decoded || this.pending !== pending) return
+            result = decoded
+            clearTimeout(retryTimer)
+            complete()
+          } catch (error) {
+            this.fail(error instanceof CompanionError ? error :
+              new CompanionError('protocol', 'Could not decode the companion response.', { cause: error }))
+          }
+        },
+      }
+      this.pending = pending
+      deadlineTimer = armDeadline(windowMs)
+      writeProbe()
+    })
+  }
+
+  async sendWithoutReply(command: Uint8Array) {
+    if (this.halted || this.closed) throw new CompanionError('disconnected', 'The radio connection is closed.')
+    if (this.pending || this.writing) throw new CompanionError('protocol', 'A companion command is already pending.')
+    const packet = this.transport === 'bluetooth' ? command : encodeCommand(command)
+    this.writing = true
     try {
       await this.writer.write(packet)
     } catch (cause) {
       throw new CompanionError('serial-io', 'Could not confirm delivery of the radio command.', { cause })
+    } finally {
+      this.writing = false
     }
   }
 
   close() {
     if (this.closing) return this.closing
-    this.stopped = true
+    this.closed = true
+    this.halted = true
     const error = new CompanionError('disconnected', 'The radio connection was closed.')
     this.pending?.reject(error)
     this.port.removeEventListener('disconnect', this.onDisconnect)
