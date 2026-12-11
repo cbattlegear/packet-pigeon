@@ -1,5 +1,7 @@
 import type { CompanionPush, QueuedMessageLease, SyncMaintenanceMessages } from '../radio/companion-session.ts'
 import { CompanionError, Response, decodeQueuedMessage, messageWaiting } from '../radio/protocol.ts'
+import type { QueuedMessage } from '../radio/protocol.ts'
+import type { MatchedReceiptPath } from '../radio/receipt-path.ts'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
 import type { RadioData, RadioKey, StoredMessage } from '../storage/index.ts'
 
@@ -9,6 +11,10 @@ type MessageSource = {
   subscribe?(listener: () => void): () => void
   subscribeToPushes?(listener: (push: CompanionPush) => void): () => void
   canSyncQueuedMessages?(): boolean
+  matchQueuedReceiptPath?(
+    publicKey: string,
+    receipt: QueuedMessage,
+  ): Promise<MatchedReceiptPath | null>
 }
 
 type PendingReceipt = { key: RadioKey; message: StoredMessage; release: () => void }
@@ -254,6 +260,26 @@ export class MessageSync {
           if (failed) throw requestError
           if (received) throw new Error('The received message could not be captured.')
           break
+        }
+        if (this.pendingReceipt.message.receipt && this.source.matchQueuedReceiptPath) {
+          try {
+            const matched = await this.source.matchQueuedReceiptPath(
+              key,
+              this.pendingReceipt.message.receipt,
+            )
+            if (matched && this.pendingReceipt?.message.receipt) {
+              this.pendingReceipt.message = {
+                ...this.pendingReceipt.message,
+                receipt: {
+                  ...this.pendingReceipt.message.receipt,
+                  pathHashes: matched.pathHashes,
+                  hashWidth: matched.hashWidth,
+                },
+              }
+            }
+          } catch {
+            // Best-effort RX path correlation must never prevent saving a receipt.
+          }
         }
         const supported = await this.savePending(storage)
         const data = await storage.read(key)

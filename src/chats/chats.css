@@ -493,6 +493,35 @@
   white-space: nowrap;
 }
 
+.chat-path-button {
+  max-width: 100%;
+  min-height: 0;
+  margin: -1px -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.18em;
+}
+
+.chat-path-button:hover,
+.chat-path-button:focus-visible {
+  color: var(--accent-text);
+  background: var(--hover-surface);
+  text-decoration-color: currentColor;
+}
+
+.chat-path-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .chat-message-details summary {
   cursor: pointer;
 }

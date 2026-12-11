@@ -559,3 +559,56 @@ test('scope markers require strict durability before completing the write', asyn
   unsupported.mock.restore()
   storage.close()
 })
+
+test('round-trips and deep-copies receipt path hashes and hash width while preserving legacy receipts', async (t) => {
+  const storage = await openRadioStorage(new IDBFactory())
+  t.after(() => storage.close())
+  const mutableHashes = ['A1B2', 'C3D4']
+  const withPath = {
+    id: 'with-path',
+    conversationId: 'channel:0',
+    sender: '',
+    timestamp: 123_000,
+    text: 'Alice: routed',
+    receipt: {
+      kind: 'channel-text',
+      receiptId: 'with-path',
+      channelIndex: 0,
+      textType: 0,
+      senderTimestamp: 123,
+      text: 'Alice: routed',
+      pathLength: 0x42,
+      snrDb: 6.5,
+      pathHashes: mutableHashes,
+      hashWidth: 2,
+    },
+  }
+  const legacy = {
+    id: 'legacy',
+    conversationId: 'channel:0',
+    sender: '',
+    timestamp: 124_000,
+    text: 'Bob: legacy',
+    receipt: {
+      kind: 'channel-text',
+      receiptId: 'legacy',
+      channelIndex: 0,
+      textType: 0,
+      senderTimestamp: 124,
+      text: 'Bob: legacy',
+      pathLength: 2,
+      snrDb: null,
+    },
+  }
+  await storage.update(firstRadio, { messages: [withPath, legacy] })
+  mutableHashes[0] = 'ffff'
+  const firstRead = await storage.read(firstRadio)
+  assert.deepEqual(firstRead.messages[0].receipt.pathHashes, ['a1b2', 'c3d4'])
+  assert.equal(firstRead.messages[0].receipt.hashWidth, 2)
+  assert.equal(firstRead.messages[1].receipt.pathHashes, undefined)
+  assert.equal(firstRead.messages[1].receipt.hashWidth, undefined)
+  firstRead.messages[0].receipt.pathHashes[0] = '0000'
+  const secondRead = await storage.read(firstRadio)
+  assert.deepEqual(secondRead.messages[0].receipt.pathHashes, ['a1b2', 'c3d4'])
+})
+

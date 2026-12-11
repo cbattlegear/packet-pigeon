@@ -11,14 +11,16 @@ type Props = {
   hashes: readonly string[]
   nodes: readonly PathNode[]
   snr?: readonly number[]
+  mapRoute?: MapPath
   onMap?: (path: MapPath) => void
 }
 
-export function PathDetails({ title, width, hashes, nodes, snr, onMap }: Props) {
+export function PathDetails({ title, width, hashes, nodes, snr, mapRoute, onMap }: Props) {
   const [status, setStatus] = useState('')
   const [copyError, setCopyError] = useState(false)
   const resolved = resolvePath(hashes, nodes)
   const path = mapPath(title, resolved)
+  const route = mapRoute ?? path
 
   async function copy(reverse: boolean) {
     setCopyError(false)
@@ -52,8 +54,8 @@ export function PathDetails({ title, width, hashes, nodes, snr, onMap }: Props) 
       <div className="path-actions">
         <button type="button" onClick={() => void copy(false)}>Copy path</button>
         <button type="button" onClick={() => void copy(true)}>Copy reverse path</button>
-        {onMap && <button type="button" disabled={!path.points.some(({ position }) => mapPosition(position))}
-          onClick={() => onMap(path)}>Show path on map</button>}
+        {onMap && <button type="button" disabled={!route.points.some(({ position }) => mapPosition(position))}
+          onClick={() => onMap(route)}>Show path on map</button>}
       </div>
     </>}
     {status && <p role={copyError ? 'alert' : 'status'}>{status}</p>}

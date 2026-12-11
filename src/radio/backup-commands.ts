@@ -56,7 +56,8 @@ export async function readBackupChannels(link: SerialLink, capacity: number, sig
 }
 
 export async function restoreBackupChannels(link: SerialLink, capacity: number, entries: readonly ChannelBackup[],
-  signal: AbortSignal, connected: () => boolean) {
+  signal: AbortSignal, connected: () => boolean,
+  onActiveSlots?: (slots: readonly { index: number; secret: Uint8Array }[]) => void) {
   const slots = await readSlots(link, capacity, signal)
   const results: ChannelResult[] = []
   let unconfirmed = false
@@ -108,6 +109,10 @@ export async function restoreBackupChannels(link: SerialLink, capacity: number, 
         results.push({ source, label, status, reason: failure(error) })
       }
     }
+    onActiveSlots?.(slots.flatMap((slot) =>
+      slot?.channel.name && slot.secret.some(Boolean)
+        ? [{ index: slot.channel.index, secret: slot.secret }]
+        : []))
     const channels = slots.flatMap((slot) => slot?.channel.name ? [slot.channel] : [])
     return { results, channels }
   } finally {
