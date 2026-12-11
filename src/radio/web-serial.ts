@@ -64,6 +64,10 @@ export function encodeCommand(payload: Uint8Array) {
 export class SerialFrameDecoder {
   private remainder = new Uint8Array()
 
+  reset() {
+    this.remainder = new Uint8Array()
+  }
+
   read(chunk: Uint8Array) {
     const bytes = new Uint8Array(this.remainder.length + chunk.length)
     bytes.set(this.remainder)
@@ -80,7 +84,12 @@ export class SerialFrameDecoder {
       if (bytes.length - start < 3) break
       const length = bytes[start + 1] + bytes[start + 2] * 256
       if (length === 0 || length > maxCompanionFrameSize) {
-        offset++
+        offset = start + 1
+        continue
+      }
+      // MeshCore RESP_CODE_OK (0x00) is strictly 1 byte; reject multi-byte 0x00 boot/UART noise.
+      if (bytes.length > start + 3 && bytes[start + 3] === 0 && length !== 1) {
+        offset = start + 1
         continue
       }
       const end = start + 3 + length

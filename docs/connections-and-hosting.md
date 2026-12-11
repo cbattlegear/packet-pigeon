@@ -18,9 +18,15 @@ pre-open signal configuration, so silently reopening an enumerated port cannot
 guarantee that the radio will not reboot. The shell stays disconnected and
 keeps **Connect USB** available for the next explicit connection. The explicit
 chooser and port open happen under user control; command 22 is then sent only
-after `open()` resolves and the serial streams are available. That handshake
-command is a read-only device capability query and contains no reboot or
-bootloader instruction.
+after `open()` resolves and the serial streams are available, probing across a
+bounded readiness window and ignoring stale pre-handshake frames while a newly
+opened or woken USB companion finishes initializing its serial interface. That
+handshake command is a read-only device capability query and contains no reboot
+or bootloader instruction. When recovering from host sleep or a timed-out
+reconnect attempt while the USB port remains open, Packet Pigeon re-handshakes
+on the open port rather than closing and reopening it between retries so DTR/RTS
+line transitions do not repeatedly reset the node, closing the port only if
+recovery fails or is cancelled.
 Choosing a different transport or device replaces that saved target; choosing a
 device without stable browser identifiers disables refresh restoration for it.
 Manual USB connection still checks the reported full radio public key before

@@ -98,6 +98,10 @@ interface LockProvider {
 
 // Keep the same ownership lock as existing USB-only tabs.
 const companionOwnershipLock = 'packet-pigeon-usb-session'
+const defaultHandshakeRetryDelays = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000, 1000] as const
+const sleepCheckIntervalMs = 5_000
+const defaultSleepOvershootMs = 10_000
+const defaultPostSleepRecoveryWindowMs = 60_000
 
 const initial: CompanionSnapshot = {
   phase: 'idle', transport: null, error: null, device: null, contacts: [], channels: [], messages: [], progress: null,
@@ -117,10 +121,16 @@ export class CompanionSession {
   private readonly environment?: WebSerialEnvironment
   private readonly bluetoothEnvironment?: WebBluetoothEnvironment
   private readonly timeoutMs: number
+  private readonly handshakeTimeoutMs: number
+  private readonly handshakeRetryDelays: readonly number[]
+  private readonly now: () => number
+  private readonly sleepOvershootMs: number
+  private readonly postSleepRecoveryWindowMs: number
   private readonly locks?: LockProvider
   private readonly retryDelays: readonly number[]
   private snapshot = initial
   private attempt?: Attempt
+  #retainedUsb?: { device: CompanionSerialPort; link: SerialLink }
   // Keep failed cleanup observable so a later disconnect cannot release ownership.
   private cleanup = Promise.resolve()
   private failure = Promise.resolve()
@@ -129,8 +139,13 @@ export class CompanionSession {
   private readonly receiptHolds = new Set<symbol>()
   private readonly receiptWaiters = new Set<() => void>()
   private generation = 0
-  private retryTimer?: ReturnType<typeof setTimeout>
+  #retryTimer?: ReturnType<typeof setTimeout>
   private cancelDelay?: () => void
+  #sleepMonitorTimer?: ReturnType<typeof setTimeout>
+  private sleepMonitorExpectedAt?: number
+  private lastSleepWakeAt?: number
+  private wakeDetectedWhileHidden = false
+  private removeWakeListeners?: () => void
   private connection?: SelectedTransport
   private expectedKey?: string
   private contactWritePending = false
@@ -148,6 +163,11 @@ export class CompanionSession {
     environment?: WebSerialEnvironment
     bluetoothEnvironment?: WebBluetoothEnvironment
     timeoutMs?: number
+    handshakeTimeoutMs?: number
+    handshakeRetryDelays?: readonly number[]
+    now?: () => number
+    sleepOvershootMs?: number
+    postSleepRecoveryWindowMs?: number
     locks?: LockProvider
     retryDelays?: readonly number[]
     openScopeStorage?: typeof openRadioStorage
@@ -157,6 +177,12 @@ export class CompanionSession {
     this.environment = options.environment
     this.bluetoothEnvironment = options.bluetoothEnvironment
     this.timeoutMs = options.timeoutMs ?? 5000
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? (options.timeoutMs !== undefined ? options.timeoutMs : 10_000)
+    this.handshakeRetryDelays = options.handshakeRetryDelays ?? defaultHandshakeRetryDelays
+    this.now = options.now ?? Date.now
+    this.sleepOvershootMs = options.sleepOvershootMs ?? defaultSleepOvershootMs
+    this.postSleepRecoveryWindowMs = options.postSleepRecoveryWindowMs
+      ?? Math.max(defaultPostSleepRecoveryWindowMs, this.timeoutMs * 3)
     this.locks = options.locks ?? globalThis.navigator?.locks
     this.retryDelays = options.retryDelays ?? [1000, 2000, 4000, 8000, 16000]
     this.openScopeStorage = options.openScopeStorage ?? openRadioStorage
@@ -164,6 +190,72 @@ export class CompanionSession {
     this.connectionPersistence = options.connectionPersistence === undefined
       ? browserCompanionConnectionPersistence
       : options.connectionPersistence
+  }
+
+  private readonly recordSleepWake = (timestamp = this.now()) => {
+    this.lastSleepWakeAt = timestamp
+    const doc = (globalThis as { document?: { visibilityState?: string } }).document
+    if (doc?.visibilityState === 'hidden') {
+      this.wakeDetectedWhileHidden = true
+    }
+  }
+
+  private checkSleepMonitor() {
+    const current = this.now()
+    if (this.sleepMonitorExpectedAt !== undefined && current - this.sleepMonitorExpectedAt >= this.sleepOvershootMs) {
+      this.sleepMonitorExpectedAt = current + sleepCheckIntervalMs
+      this.recordSleepWake(current)
+    }
+    return current
+  }
+
+  private isPostSleepRecovery() {
+    const current = this.checkSleepMonitor()
+    return this.lastSleepWakeAt !== undefined && current - this.lastSleepWakeAt <= this.postSleepRecoveryWindowMs
+  }
+
+  private startSleepMonitor() {
+    if (this.#sleepMonitorTimer !== undefined) return
+    const schedule = () => {
+      this.sleepMonitorExpectedAt = this.now() + sleepCheckIntervalMs
+      const timer = setTimeout(() => {
+        this.#sleepMonitorTimer = undefined
+        this.checkSleepMonitor()
+        if (this.attempt || this.#retryTimer || this.#retainedUsb) schedule()
+      }, sleepCheckIntervalMs)
+      ;(timer as { unref?: () => void }).unref?.()
+      this.#sleepMonitorTimer = timer
+    }
+    schedule()
+
+    const onForeground = () => {
+      const current = this.checkSleepMonitor()
+      const doc = (globalThis as { document?: { visibilityState?: string } }).document
+      if (this.wakeDetectedWhileHidden && doc?.visibilityState !== 'hidden') {
+        this.wakeDetectedWhileHidden = false
+        this.lastSleepWakeAt = current
+      }
+    }
+    const doc = (globalThis as { document?: EventTarget & { visibilityState?: string } }).document
+    const win = (globalThis as { window?: EventTarget }).window
+    doc?.addEventListener('visibilitychange', onForeground)
+    win?.addEventListener('focus', onForeground)
+    this.removeWakeListeners = () => {
+      doc?.removeEventListener('visibilitychange', onForeground)
+      win?.removeEventListener('focus', onForeground)
+    }
+  }
+
+  private stopSleepMonitor() {
+    if (this.#sleepMonitorTimer !== undefined) {
+      clearTimeout(this.#sleepMonitorTimer)
+      this.#sleepMonitorTimer = undefined
+    }
+    this.sleepMonitorExpectedAt = undefined
+    this.lastSleepWakeAt = undefined
+    this.wakeDetectedWhileHidden = false
+    this.removeWakeListeners?.()
+    this.removeWakeListeners = undefined
   }
 
   readonly getSnapshot = (): CompanionSnapshot => this.snapshot
@@ -192,10 +284,22 @@ export class CompanionSession {
     const scopePending = attempt.scopePending
     if (scopePending) error = scopeRecoveryError(error)
     this.attempt = undefined
+    const canRecoverPostSleep = !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
+      && (error.code === 'timeout' || error.code === 'protocol')
+      && this.isPostSleepRecovery()
+    const canReconnect = !scopePending && !attempt.maintenance && Boolean(this.expectedKey)
+      && (error.code === 'disconnected' || error.code === 'serial-io' || canRecoverPostSleep)
     if (attempt.link) {
-      this.cleanup = attempt.link.close()
+      if (canReconnect && this.connection?.kind === 'usb'
+        && (error.code === 'timeout' || error.code === 'protocol')
+        && attempt.link.canRetain(error.code)) {
+        attempt.link.halt()
+        this.#retainedUsb = { device: this.connection.device, link: attempt.link }
+      } else {
+        this.cleanup = attempt.link.close()
+      }
     }
-    if (!attempt.maintenance && this.expectedKey && (error.code === 'disconnected' || error.code === 'serial-io')) {
+    if (canReconnect) {
       const generation = this.generation
       this.update({ phase: 'reconnecting', error, progress: null })
       void this.reconnect(generation)
@@ -206,7 +310,13 @@ export class CompanionSession {
   }
 
   private async finishFailure(error: CompanionError, generation: number) {
+    this.stopSleepMonitor()
     try {
+      if (this.#retainedUsb) {
+        const retained = this.#retainedUsb
+        this.#retainedUsb = undefined
+        this.cleanup = retained.link.close()
+      }
       await this.cleanup
       if (generation !== this.generation) return
       await this.releaseLock()
@@ -360,8 +470,19 @@ export class CompanionSession {
       return null
     }
     try {
-      attempt.link = new SerialLink(port, this.timeoutMs,
-        (frame) => this.onPush(attempt, frame), (error) => this.fail(attempt, error), connection.kind)
+      attempt.link = new SerialLink(
+        port,
+        this.timeoutMs,
+        (frame) => this.onPush(attempt, frame),
+        (error) => this.fail(attempt, error),
+        connection.kind,
+        {
+          now: this.now,
+          sleepOvershootMs: this.sleepOvershootMs,
+          onSleepWake: this.recordSleepWake,
+        },
+      )
+      this.startSleepMonitor()
       return attempt.link
     } catch (error) {
       await this.closePort(port)
@@ -379,11 +500,17 @@ export class CompanionSession {
     if (this.snapshot.phase === 'closing') return
     const owned = Boolean(this.releaseOwnership)
     ++this.generation
-    if (this.retryTimer) clearTimeout(this.retryTimer)
+    if (this.#retryTimer) {
+      clearTimeout(this.#retryTimer)
+      this.#retryTimer = undefined
+    }
     this.cancelDelay?.()
     this.cancelDelay = undefined
+    this.stopSleepMonitor()
     const attempt = this.attempt
+    const retained = this.#retainedUsb
     this.attempt = undefined
+    this.#retainedUsb = undefined
     this.expectedKey = undefined
     this.connection = undefined
     this.update({ phase: 'closing', progress: null, error: null })
@@ -400,6 +527,7 @@ export class CompanionSession {
     try {
       if (attempt?.locking) await attempt.locking.catch(() => {})
       if (attempt?.link) this.cleanup = attempt.link.close()
+      else if (retained) this.cleanup = retained.link.close()
       else if (attempt?.opening) await attempt.opening
       await this.cleanup
       await this.releaseLock()
@@ -1699,15 +1827,36 @@ export class CompanionSession {
   }
 
   private async initialize(attempt: Attempt, link: SerialLink) {
-    const capabilities = await link.request(Uint8Array.of(Command.deviceQuery, 3), (frame) => {
-      expectResponse(frame, Response.deviceInfo)
-      return { value: decodeCapabilities(frame) }
-    })
+    const framed = framedTransport(this.snapshot.transport)
+    const deviceQuery = Uint8Array.of(Command.deviceQuery, 3)
+    const capabilities = framed
+      ? await link.probe(deviceQuery, (frame) => {
+          if ((frame[0] === Response.error || frame[0] === Response.disabled) && frame.length <= 2) {
+            expectResponse(frame, Response.deviceInfo)
+          }
+          if (frame[0] !== Response.deviceInfo || frame.length < 2) return undefined
+          if (frame[1] >= 3 && frame.length < 60) return undefined
+          return { value: decodeCapabilities(frame) }
+        }, {
+          timeoutMs: this.handshakeTimeoutMs,
+          retryDelays: this.handshakeRetryDelays,
+        })
+      : await link.request(deviceQuery, (frame) => {
+          expectResponse(frame, Response.deviceInfo)
+          return { value: decodeCapabilities(frame) }
+        })
     const appName = new TextEncoder().encode('Packet Pigeon')
     const start = new Uint8Array(8 + appName.length)
     start[0] = Command.appStart
     start.set(appName, 8)
+    let ignoredPreSelf = 0
     const device = await link.request(start, (frame) => {
+      if (framed && ignoredPreSelf < 16 && (
+        frame[0] === Response.deviceInfo || (frame[0] === Response.ok && frame.length === 1)
+      )) {
+        ignoredPreSelf++
+        return undefined
+      }
       expectResponse(frame, Response.selfInfo)
       return { value: decodeSelf(frame, capabilities) }
     })
@@ -1720,7 +1869,10 @@ export class CompanionSession {
     if (this.attempt !== attempt) return
     await this.recoverScope(attempt, link, device)
     if (this.attempt !== attempt) return
-    this.update({ device, phase: 'syncing', progress: { stage: 'contacts', completed: 0, total: null } })
+    this.update({
+      device, contacts: [], channels: [], messages: [],
+      phase: 'syncing', progress: { stage: 'contacts', completed: 0, total: null },
+    })
 
     const contacts = await this.readContacts(link, (progress) => this.update({ progress }))
     if (this.attempt !== attempt) return
@@ -1837,21 +1989,41 @@ export class CompanionSession {
         if (generation !== this.generation) return
         await new Promise<void>((resolve) => {
           this.cancelDelay = resolve
-          this.retryTimer = setTimeout(resolve, delay)
+          this.#retryTimer = setTimeout(resolve, delay)
         })
         this.cancelDelay = undefined
-        this.retryTimer = undefined
+        this.#retryTimer = undefined
         if (generation !== this.generation) return
         const connection = await this.reconnectConnection()
         if (generation !== this.generation) return
+        if (this.#retainedUsb && (
+          !this.#retainedUsb.link.canReuse
+          || connection?.kind !== 'usb'
+          || connection.device !== this.#retainedUsb.device
+        )) {
+          const stale = this.#retainedUsb
+          this.#retainedUsb = undefined
+          this.cleanup = stale.link.close()
+          await this.cleanup
+          if (generation !== this.generation) return
+        }
         if (!connection) continue
         const attempt: Attempt = { recovering: true }
         this.attempt = attempt
         try {
-          attempt.opening = this.openConnection(attempt, connection)
-          const link = await attempt.opening
+          let link: SerialLink | null
+          if (this.#retainedUsb && connection.kind === 'usb' && connection.device === this.#retainedUsb.device) {
+            link = this.#retainedUsb.link
+            this.#retainedUsb = undefined
+            link.reset((frame) => this.onPush(attempt, frame), (error) => this.fail(attempt, error))
+            attempt.link = link
+            this.startSleepMonitor()
+          } else {
+            attempt.opening = this.openConnection(attempt, connection)
+            link = await attempt.opening
+          }
           if (!link || generation !== this.generation) return
-          this.update({ ...initial, phase: 'handshake', transport: connection.kind })
+          this.update({ phase: 'handshake', transport: connection.kind, error: null, progress: null })
           await this.initialize(attempt, link)
           if (generation !== this.generation) return
           if (this.attempt === attempt && this.snapshot.phase === 'ready') {
@@ -1863,8 +2035,17 @@ export class CompanionSession {
           if (generation !== this.generation) return
           if (this.attempt !== attempt) return
           this.attempt = undefined
-          if (attempt.link) this.cleanup = attempt.link.close()
-          await this.cleanup
+          const canRetainUsb = connection.kind === 'usb'
+            && error instanceof CompanionError
+            && (error.code === 'timeout' || error.code === 'protocol')
+            && attempt.link?.canRetain(error.code) === true
+          if (canRetainUsb) {
+            attempt.link!.halt()
+            this.#retainedUsb = { device: connection.device, link: attempt.link! }
+          } else {
+            if (attempt.link) this.cleanup = attempt.link.close()
+            await this.cleanup
+          }
           if (error instanceof CompanionError && (error.code === 'identity' || error.code === 'scope-recovery')) throw error
           lastError = error instanceof CompanionError ? error : new CompanionError('open-failed', 'Could not reopen the radio connection.', { cause: error })
           this.update({ phase: 'reconnecting', error: lastError, progress: null })

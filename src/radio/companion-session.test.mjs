@@ -3685,3 +3685,283 @@ test('cancelling refresh restore clears its saved target when session ownership 
   await restore
   assert.equal(session.getSnapshot().phase, 'idle')
 })
+
+test('USB handshake probes a booting or waking radio and ignores boot noise, stale OK frames, and duplicate deviceInfo without closing the port', async () => {
+  const decoder = new SerialFrameDecoder()
+  const decoded = decoder.read(Uint8Array.of(
+    0xaa, 0x3e, 0x3e, 1, 0, 0,
+    0x3e, 5, 0, 0, ...response(0), ...response(13, 14, 1),
+  ))
+  assert.deepEqual(decoded.map((frame) => [...frame]), [[0], [0], [13, 14, 1]])
+  decoder.read(Uint8Array.of(0x3e, 2))
+  decoder.reset()
+  assert.deepEqual(decoder.read(response(0)).map((frame) => [...frame]), [[0]])
+
+  let opens = 0
+  let closes = 0
+  let queries = 0
+  const port = new FixturePort(([code], serial) => {
+    if (code === 22) {
+      queries++
+      if (queries === 1) {
+        serial.incoming.enqueue(Uint8Array.of(
+          ...encode('boot>'), 0x3e, 4, 0, 0, ...response(0),
+        ))
+        return
+      }
+      if (queries === 2) {
+        serial.emit(6, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+        serial.emit(13, 14)
+        serial.emit(0)
+        return
+      }
+      serial.emit(...deviceInfo())
+      serial.emit(...deviceInfo())
+    } else if (code === 1) {
+      serial.emit(0)
+      serial.emit(...deviceInfo())
+      serial.emit(...selfInfo())
+    } else if (code === 4) {
+      serial.emit(2, 0, 0, 0, 0)
+      serial.emit(4, 0, 0, 0, 0)
+    } else {
+      assert.fail(`Unexpected command ${code}`)
+    }
+  })
+  const baseOpen = port.open.bind(port)
+  const baseClose = port.close.bind(port)
+  port.open = async (options) => { opens++; return baseOpen(options) }
+  port.close = async () => { closes++; return baseClose() }
+
+  const session = sessionWith(port, 500, {
+    handshakeTimeoutMs: 250,
+    handshakeRetryDelays: [10, 10, 10],
+  })
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.equal(queries, 3)
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  assert.equal(port.closed, false)
+  await session.disconnect()
+  assert.equal(closes, 1)
+
+  const rejectedPort = new FixturePort(([code], serial) => {
+    if (code === 22) serial.emit(1, 3)
+  })
+  const rejectedSession = sessionWith(rejectedPort, 500, {
+    handshakeTimeoutMs: 250,
+    handshakeRetryDelays: [10, 10],
+  })
+  await rejectedSession.connect()
+  assert.equal(rejectedSession.getSnapshot().phase, 'error')
+  assert.equal(rejectedSession.getSnapshot().error.code, 'device-error')
+  assert.equal(rejectedPort.commands.length, 1)
+  assert.equal(rejectedPort.closed, true)
+})
+
+test('post-sleep wall-clock jumps extend in-flight deadlines and recover timeouts or stray 0x00 frames in place without closing USB', async (t) => {
+  let currentNow = 1_000
+  let opens = 0
+  let closes = 0
+  let noiseMode = 'hold'
+  let releaseNoiseFloor
+  const port = new FixturePort((command, serial) => {
+    switch (command[0]) {
+      case 22:
+        serial.emit(...deviceInfo())
+        break
+      case 1:
+        serial.emit(...selfInfo())
+        break
+      case 4:
+        serial.emit(2, 0, 0, 0, 0)
+        serial.emit(4, 0, 0, 0, 0)
+        break
+      case 56:
+        if (noiseMode === 'hold') {
+          releaseNoiseFloor = () => serial.emit(24, 1, 0xf6, 0xff, ...new Uint8Array(10))
+        } else if (noiseMode === 'drop') {
+          // Drop reply across host sleep so the command times out after wake.
+        } else if (noiseMode === 'stray-ok') {
+          serial.emit(0)
+        } else {
+          serial.emit(24, 1, 0xf1, 0xff, ...new Uint8Array(10))
+        }
+        break
+      default:
+        assert.fail(`Unexpected command ${command[0]}`)
+    }
+  })
+  const baseOpen = port.open.bind(port)
+  const baseClose = port.close.bind(port)
+  port.open = async (options) => { opens++; return baseOpen(options) }
+  port.close = async () => { closes++; return baseClose() }
+
+  const session = new CompanionSession({
+    environment: { secureContext: true, serial: { requestPort: async () => port, getPorts: async () => [port] } },
+    timeoutMs: 30,
+    handshakeTimeoutMs: 120,
+    handshakeRetryDelays: [10, 10],
+    retryDelays: [10, 10],
+    now: () => currentNow,
+    sleepOvershootMs: 1_000,
+    postSleepRecoveryWindowMs: 60_000,
+    locks: fixtureLocks(),
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+  })
+  t.after(() => session.disconnect())
+
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+  const radioKey = session.getSnapshot().device.publicKey
+  const observedNullDevice = []
+  session.subscribe(() => {
+    const snap = session.getSnapshot()
+    if ((snap.phase === 'reconnecting' || snap.phase === 'handshake') && !snap.device) {
+      observedNullDevice.push(snap.phase)
+    }
+  })
+
+  // 1. In-flight command across OS sleep gets a post-wake grace window instead of immediate timeout/reset.
+  const firstRead = session.noiseFloor(radioKey)
+  await waitFor(() => typeof releaseNoiseFloor === 'function')
+  currentNow += 30_000
+  await new Promise((resolve) => setTimeout(resolve, 35))
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.equal(closes, 0)
+  releaseNoiseFloor()
+  assert.equal(await firstRead, -10)
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+
+  // 2. Post-sleep command timeout recovers in-place on the open USB port without calling port.close().
+  noiseMode = 'drop'
+  await assert.rejects(session.noiseFloor(radioKey), { code: 'timeout' })
+  await waitFor(() => session.getSnapshot().phase === 'ready')
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  assert.equal(port.closed, false)
+  assert.deepEqual(observedNullDevice, [])
+  assert.equal(session.getSnapshot().device.publicKey, radioKey)
+
+  // 3. Post-sleep stray 0x00 protocol error also recovers in-place without closing/resetting USB.
+  noiseMode = 'stray-ok'
+  await assert.rejects(session.noiseFloor(radioKey), { code: 'protocol' })
+  await waitFor(() => session.getSnapshot().phase === 'ready')
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  assert.equal(port.closed, false)
+  assert.deepEqual(observedNullDevice, [])
+
+  noiseMode = 'ok'
+  assert.equal(await session.noiseFloor(radioKey), -15)
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+})
+
+test('USB reconnect retries reuse an open port across handshake timeouts without resetting the node and close cleanly on failure or cancel', async () => {
+  const initialPort = workingPort()
+  let repluggedReady = false
+  let repluggedOpens = 0
+  let repluggedCloses = 0
+  const replugged = new FixturePort(([code], serial) => {
+    if (!repluggedReady) {
+      if (code === 22) serial.emit(0)
+      return
+    }
+    if (code === 22) serial.emit(...deviceInfo())
+    else if (code === 1) serial.emit(...selfInfo())
+    else if (code === 4) {
+      serial.emit(2, 0, 0, 0, 0)
+      serial.emit(4, 0, 0, 0, 0)
+    } else assert.fail(`Unexpected command ${code}`)
+  })
+  const baseRepluggedOpen = replugged.open.bind(replugged)
+  const baseRepluggedClose = replugged.close.bind(replugged)
+  replugged.open = async (options) => { repluggedOpens++; return baseRepluggedOpen(options) }
+  replugged.close = async () => { repluggedCloses++; return baseRepluggedClose() }
+
+  let stalledOpens = 0
+  let stalledCloses = 0
+  const stalled = new FixturePort(() => {})
+  const baseStalledOpen = stalled.open.bind(stalled)
+  const baseStalledClose = stalled.close.bind(stalled)
+  stalled.open = async (options) => { stalledOpens++; return baseStalledOpen(options) }
+  stalled.close = async () => { stalledCloses++; return baseStalledClose() }
+
+  let scans = 0
+  let currentPorts = [replugged]
+  const locks = fixtureLocks()
+  const session = new CompanionSession({
+    environment: {
+      secureContext: true,
+      serial: {
+        requestPort: async () => initialPort,
+        getPorts: async () => {
+          scans++
+          if (scans === 2) repluggedReady = true
+          return currentPorts
+        },
+      },
+    },
+    timeoutMs: 25,
+    handshakeTimeoutMs: 25,
+    handshakeRetryDelays: [50],
+    retryDelays: [15, 15],
+    locks,
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+  })
+
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+
+  initialPort.incoming.close()
+  await waitFor(() => scans >= 2 && session.getSnapshot().phase === 'ready')
+  assert.equal(scans, 2)
+  assert.equal(repluggedOpens, 1)
+  assert.equal(repluggedCloses, 0)
+  assert.equal(replugged.closed, false)
+
+  // Exhausting all retries closes the retained open USB port once and releases ownership.
+  currentPorts = [stalled]
+  replugged.incoming.close()
+  await waitFor(() => session.getSnapshot().phase === 'error')
+  assert.equal(session.getSnapshot().error.code, 'reconnect-failed')
+  assert.equal(stalledOpens, 1)
+  assert.equal(stalledCloses, 1)
+  assert.equal(stalled.closed, true)
+
+  let lockAvailable = false
+  await locks.request('packet-pigeon-usb-session', { ifAvailable: true }, async (lock) => {
+    lockAvailable = lock !== null
+  })
+  assert.equal(lockAvailable, true)
+
+  // Manual disconnect during a retry delay closes a retained open USB port cleanly.
+  const firstForCancel = workingPort()
+  const retainedDuringDelay = new FixturePort(() => {})
+  const cancelSession = new CompanionSession({
+    environment: {
+      secureContext: true,
+      serial: {
+        requestPort: async () => firstForCancel,
+        getPorts: async () => [retainedDuringDelay],
+      },
+    },
+    timeoutMs: 20,
+    handshakeTimeoutMs: 20,
+    handshakeRetryDelays: [50],
+    retryDelays: [10, 5_000],
+    locks: fixtureLocks(),
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+  })
+  await cancelSession.connect()
+  firstForCancel.incoming.close()
+  await waitFor(() => retainedDuringDelay.commands.length === 1 && cancelSession.getSnapshot().phase === 'reconnecting')
+  assert.equal(retainedDuringDelay.closed, false)
+  await cancelSession.disconnect()
+  assert.equal(retainedDuringDelay.closed, true)
+  assert.equal(cancelSession.getSnapshot().phase, 'idle')
+})
+
