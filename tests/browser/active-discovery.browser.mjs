@@ -173,7 +173,7 @@ test('active discovery sends only chosen requests and stops listening on navigat
     [22, 1, 4, 10, 4, 30, 57, 55, 30, 57, 4, 30, 57, 30, 57, 30, 57, 55, 30, 57])
 })
 
-test('Bluetooth discovery records live adverts, loads advert paths, and requests repeater regions', async (t) => {
+test('Bluetooth discovery skips passive advert pushes, loads advert paths, and requests repeater regions', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -225,6 +225,17 @@ test('Bluetooth discovery records live adverts, loads advert paths, and requests
     Object.defineProperty(navigator, 'bluetooth', { value: { async requestDevice() { return device } } })
   })
   await page.goto(server.resolvedUrls.local[0] + '#discovery')
+  await page.evaluate(async () => {
+    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
+    const storage = await openRadioStorage()
+    try {
+      await storage.update(radioKeyFromPublicKey('ab'.repeat(32)), {
+        discovery: { upsert: [{ publicKey: 'ef'.repeat(32), name: 'Saved Relay', type: 2, heardAt: 1 }] },
+      })
+    } finally {
+      storage.close()
+    }
+  })
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect Bluetooth' }).click()
   const send = page.getByRole('button', { name: 'Send nearby discovery' })
@@ -232,16 +243,19 @@ test('Bluetooth discovery records live adverts, loads advert paths, and requests
   await send.waitFor({ state: 'visible' })
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('button'))
     .find((button) => button.textContent === 'Send nearby discovery')?.disabled)
-  assert.equal(await page.getByText(/Bluetooth may split or drop replies|USB or the local network/).count(), 0)
+  assert.equal(await page.getByText(/Bluetooth may split or drop replies|USB or the local network|Connect a radio to scan nearby nodes/).count(), 0)
   assert(await send.isEnabled())
   assert.deepEqual((await page.evaluate(() => window.commands)).map(([code]) => code), [22, 1, 4, 10])
   await page.evaluate(() => {
-    const advert = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0xef), 2, 0, 0xff, ...new Uint8Array(112))
-    advert.set(new TextEncoder().encode('BLE Relay'), 100)
-    window.emitBlePush(advert)
+    const advert = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0x91), 2, 0, 0xff, ...new Uint8Array(112))
+    advert[115] = 0x80
+    window.emitBlePush(advert.slice(0, 115))
+    window.emitBlePush(advert.slice(115))
   })
-  const discovered = page.getByRole('list', { name: 'Discovered adverts' }).getByRole('button', { name: /BLE Relay/ })
+  const discoveredList = page.getByRole('list', { name: 'Discovered adverts' })
+  const discovered = discoveredList.getByRole('button', { name: /Saved Relay/ })
   await discovered.waitFor()
+  assert.equal(await discoveredList.getByRole('listitem').count(), 1)
   await discovered.click()
   await page.getByRole('button', { name: 'Load advert path' }).click()
   await page.getByText('Loaded 1 paths from the radio cache.').waitFor()
@@ -254,4 +268,7 @@ test('Bluetooth discovery records live adverts, loads advert paths, and requests
   await page.getByRole('button', { name: 'Request regions' }).click()
   await page.getByText('local', { exact: true }).waitFor()
   assert.deepEqual((await page.evaluate(() => window.commands)).map(([code]) => code), [22, 1, 4, 10, 42, 55, 30, 57])
+  await openWorkspaceMenu(page, 'Radio connection')
+  await page.getByRole('button', { name: 'Disconnect' }).click()
+  await page.getByText('Connect a radio to scan nearby nodes and read radio paths.').waitFor()
 })

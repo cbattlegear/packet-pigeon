@@ -88,9 +88,11 @@ waiting or reset the trace locally. The app never retransmits automatically.
 
 ## Discovered adverts
 
-Open **Discovery** from Contacts or the **More** menu. Connect a radio over USB,
-Bluetooth, or the local network to record live adverts and look up paths in the
-radio's local cache. Search and filter
+Open **Discovery** from Contacts or the **More** menu. Active nearby discovery
+and path lookups in the radio's local cache work over USB, Bluetooth, and the
+local network. Passive background advert caching runs on length-framed USB and
+local-network connections so split BLE notifications cannot persist false
+entries. Search and filter
 by role, path hash width, or whether a node is already a contact. The firmware
 looks up paths by a public-key prefix. Packet Pigeon skips known collisions.
 

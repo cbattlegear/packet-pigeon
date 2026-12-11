@@ -585,7 +585,7 @@ test('reports a dropped oversized Bluetooth response without draining another re
   }
 })
 
-test('caches complete Bluetooth adverts, ignores malformed split fragments, and reads advert paths', async () => {
+test('ignores split Bluetooth adverts even when a continuation looks like a complete advert, while reading advert paths', async () => {
   const radio = fixture()
   const factory = new IDBFactory()
   const storage = await openRadioStorage(factory)
@@ -597,31 +597,12 @@ test('caches complete Bluetooth adverts, ignores malformed split fragments, and 
     await storage.update(radioKey, { discovery: { upsert: [saved] } })
     await session.connectBluetooth()
     const advert = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0x91), 2, 0, 0xff, ...new Uint8Array(112))
-    advert.set(encode('BLE relay'), 100)
-    advert[115] = 0x8a
+    advert[115] = 0x80
     radio.notify(advert.slice(0, 115))
     radio.notify(advert.slice(115))
-    radio.notify(Uint8Array.of(0x80, ...new Uint8Array(20).fill(0x92)))
     await setTimeout(0)
     for (let index = 0; cache.getSnapshot().pending && index < 100; index++) await setTimeout(2)
     assert.deepEqual((await storage.read(radioKey)).discoveries, [saved])
-
-    const complete = Uint8Array.of(0x8a, ...new Uint8Array(32).fill(0x91), 2, 0, 0xff, ...new Uint8Array(112))
-    complete.set(encode('BLE relay'), 100)
-    radio.notify(complete)
-    radio.notify(Uint8Array.of(0x80, ...new Uint8Array(32).fill(0x92)))
-    await setTimeout(0)
-    for (let index = 0; cache.getSnapshot().pending && index < 100; index++) await setTimeout(2)
-    assert.deepEqual(
-      (await storage.read(radioKey)).discoveries
-        .map(({ publicKey, name }) => ({ publicKey, name }))
-        .sort((a, b) => a.publicKey.localeCompare(b.publicKey)),
-      [
-        { publicKey: '91'.repeat(32), name: 'BLE relay' },
-        { publicKey: '92'.repeat(32), name: undefined },
-        { publicKey: 'ef'.repeat(32), name: 'Previously observed' },
-      ],
-    )
     assert.deepEqual(await session.advertPath(radioKey, saved.publicKey), {
       receivedAt: 8000, hops: 2, width: 2, hex: '11223344',
     })

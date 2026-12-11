@@ -55,7 +55,7 @@ export class SessionCache {
     session.subscribe(() => this.capture(session.getSnapshot()))
     session.subscribeToPushes?.((push) => {
       const { device, phase, contacts, transport } = session.getSnapshot()
-      if (!transport || !device || (phase !== 'ready' && phase !== 'syncing')) return
+      if (!transport || transport === 'bluetooth' || !device || (phase !== 'ready' && phase !== 'syncing')) return
       const advert = decodeAdvert(push.code, push.payload)
       if (!advert) return
       const { publicKey, added } = advert

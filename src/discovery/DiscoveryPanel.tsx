@@ -181,7 +181,7 @@ function DiscoveryBrowser({
   const addable = picked.filter((entry) => !entry.alreadyAdded && entry.role)
   return (
     <>
-      {!ready && <p>Connect a radio to record live adverts and read radio paths.</p>}
+      {!ready && <p>Connect a radio to scan nearby nodes and read radio paths.</p>}
       <ActiveDiscovery radioKey={radioKey} active={active} ready={ready} firmware={firmware}
         session={session} entries={entries} radioContacts={radioContacts} />
       <NoiseFloorMonitor radioKey={radioKey} active={active} ready={ready} firmware={firmware} session={session} />
