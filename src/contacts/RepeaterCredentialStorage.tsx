@@ -21,11 +21,12 @@ export function RepeaterCredentialStorage({ radioKey, contactKey, unlockDisabled
   useEffect(() => () => active.current?.abort(), [])
 
   useEffect(() => {
-    const key = repeaterCredentialKey(radioKey, contactKey)
+    let key: string
+    try { key = repeaterCredentialKey(radioKey, contactKey) } catch { return }
     function changed(event: StorageEvent) {
       let local: Storage | null = null
-      try { local = window.localStorage } catch { local = null }
-      if (local && event.storageArea !== local) return
+      try { local = window.localStorage } catch { return }
+      if (!local || event.storageArea !== local) return
       if (event.key !== null && event.key !== key) return
       setSaved(hasSavedRepeaterCredential(radioKey, contactKey))
       setNotice('')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   RepeaterCredentialVault,
+  browserRepeaterCredentialVault,
   hasSavedRepeaterCredential,
   repeaterCredentialKey,
 } from './repeater-credentials.ts'
@@ -74,6 +75,18 @@ describe('legacy repeater credential vault', () => {
     assert.equal(hasSavedRepeaterCredential(radioA, repeaterA, {
       getItem() { throw new Error('Site storage is blocked') },
     }), false)
+    const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() { throw new DOMException('Site storage is blocked', 'SecurityError') },
+    })
+    try {
+      assert.equal(hasSavedRepeaterCredential(radioA, repeaterA), false)
+      assert.throws(() => browserRepeaterCredentialVault(), /requires site storage and browser tab coordination/)
+    } finally {
+      if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
+      else delete globalThis.localStorage
+    }
     assert.equal('save' in vault, false)
 
     const raw = await seedLegacyRecord(storage, radioA, repeaterA, 'admin-secret', 'correct horse battery')

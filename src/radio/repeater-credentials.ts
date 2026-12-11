@@ -12,10 +12,11 @@ export function repeaterCredentialKey(radioKey: string, contactKey: string) {
 export function hasSavedRepeaterCredential(
   radioKey: string,
   contactKey: string,
-  storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, 'getItem'> | null,
 ) {
   try {
-    return storage?.getItem(repeaterCredentialKey(radioKey, contactKey)) != null
+    const store = storage === undefined ? globalThis.localStorage : storage
+    return store?.getItem(repeaterCredentialKey(radioKey, contactKey)) != null
   } catch {
     return false
   }
@@ -150,8 +151,12 @@ export class RepeaterCredentialVault {
 export function browserRepeaterCredentialVault() {
   let storage: Storage | undefined
   try { storage = globalThis.localStorage } catch { storage = undefined }
-  if (!storage || !globalThis.navigator?.locks) {
+  let locks: LockManager | undefined
+  try { locks = globalThis.navigator?.locks } catch { locks = undefined }
+  let cryptography: Crypto | undefined
+  try { cryptography = globalThis.crypto } catch { cryptography = undefined }
+  if (!storage || !locks) {
     throw new Error('Encrypted password recovery requires site storage and browser tab coordination.')
   }
-  return new RepeaterCredentialVault(storage, globalThis.navigator.locks, globalThis.crypto)
+  return new RepeaterCredentialVault(storage, locks, cryptography)
 }
