@@ -4,7 +4,10 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { IDBFactory } from 'fake-indexeddb'
+import { WebSocketServer } from 'ws'
 import { CompanionSession, getWebSerialSupport } from './index.ts'
+import { lanSocketPath, lanSocketProtocol } from './lan-bridge.ts'
+import { meshCoreBluetooth } from './web-bluetooth.ts'
 import { SerialFrameDecoder } from './web-serial.ts'
 import { SerialLink } from './serial-link.ts'
 import { SessionCache } from '../integration/session-cache.ts'
@@ -3978,4 +3981,399 @@ test('USB reconnect retries reuse an open port across handshake timeouts without
   assert.equal(retainedDuringDelay.closed, true)
   assert.equal(cancelSession.getSnapshot().phase, 'idle')
 })
+
+test('SerialFrameDecoder validates fixed response lengths for 0x00..0x04 without swallowing embedded 0x3e frames or rejecting unknown codes', () => {
+  const decoder = new SerialFrameDecoder()
+  assert.equal(decoder.hasPartialFrame, false)
+
+  const contact = contactInfo()
+  const stream = Uint8Array.of(
+    // Bogus length headers for codes 0x00..0x04 must not swallow immediately following valid 0x3e frames.
+    0x3e, 5, 0, 0x00, ...response(0),
+    0x3e, 5, 0, 0x01, ...response(1),
+    0x3e, 3, 0, 0x01, ...response(1, 9),
+    0x3e, 12, 0, 0x02, ...response(2, 1, 0, 0, 0),
+    0x3e, 12, 0, 0x03, ...response(...contact),
+    0x3e, 12, 0, 0x04, ...response(4, 7, 0, 0, 0),
+    // Unknown future response codes (e.g. 0x55) must remain unconstrained.
+    ...response(0x55, 1, 2),
+  )
+  const frames = decoder.read(stream)
+  assert.equal(decoder.hasPartialFrame, false)
+  assert.deepEqual(
+    frames.map((frame) => [...frame]),
+    [
+      [0],
+      [1],
+      [1, 9],
+      [2, 1, 0, 0, 0],
+      [...contact],
+      [4, 7, 0, 0, 0],
+      [0x55, 1, 2],
+    ],
+  )
+
+  // A truncated valid-header contact frame leaves remainder tracked by hasPartialFrame until reset.
+  assert.deepEqual(decoder.read(Uint8Array.of(0x3e, 148, 0, 3, 0xaa, 0xbb)), [])
+  assert.equal(decoder.hasPartialFrame, true)
+  decoder.reset()
+  assert.equal(decoder.hasPartialFrame, false)
+})
+
+test('USB Command 4 recovers in place from a truncated contact frame trapping END_OF_CONTACTS without closing the port', async (t) => {
+  const first = contactInfo()
+  first[1] = 0x11
+  first.set(encode('First Node\0'), 100)
+  const second = contactInfo()
+  second[1] = 0x22
+  second.set(encode('Second Node\0'), 100)
+
+  let opens = 0
+  let closes = 0
+  let contactQueries = 0
+  let appStarts = 0
+  const port = new FixturePort(([code], serial) => {
+    if (code === 22) {
+      serial.emit(...deviceInfo())
+    } else if (code === 1) {
+      appStarts++
+      if (appStarts === 2) {
+        // Leftover frames from an aborted ContactsIterator ahead of selfInfo are ignored cleanly.
+        serial.emit(1, 9)
+        serial.emit(...first)
+        serial.emit(4, 0, 0, 0, 0)
+      }
+      serial.emit(...selfInfo())
+    } else if (code === 4) {
+      contactQueries++
+      if (contactQueries === 1) {
+        // Truncated second contact frame traps trailing valid RESP_CODE_END_OF_CONTACTS in remainder.
+        const truncatedSecond = response(...second).subarray(0, 110)
+        serial.incoming.enqueue(Uint8Array.of(
+          ...response(2, 2, 0, 0, 0),
+          ...response(...first),
+          ...truncatedSecond,
+          ...response(4, 9, 0, 0, 0),
+        ))
+        return
+      }
+      serial.emit(2, 2, 0, 0, 0)
+      serial.emit(...first)
+      serial.emit(...second)
+      serial.emit(4, 9, 0, 0, 0)
+    } else {
+      assert.fail(`Unexpected command ${code}`)
+    }
+  })
+  const baseOpen = port.open.bind(port)
+  const baseClose = port.close.bind(port)
+  port.open = async (options) => { opens++; return baseOpen(options) }
+  port.close = async () => { closes++; return baseClose() }
+
+  const startedAt = Date.now()
+  const session = sessionWith(port, 1_500, {
+    contactTimeoutMs: 2_000,
+    contactInitialTimeoutMs: 500,
+    partialFrameIdleMs: 20,
+    contactRetries: 2,
+  })
+  t.after(() => session.disconnect())
+
+  await session.connect()
+  const elapsedMs = Date.now() - startedAt
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.ok(elapsedMs < 1_000, `expected fast partial-frame recovery, took ${elapsedMs}ms`)
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  assert.equal(port.closed, false)
+  assert.equal(contactQueries, 2)
+  assert.equal(appStarts, 2)
+  assert.deepEqual(
+    session.getSnapshot().contacts.map(({ name }) => name),
+    ['First Node', 'Second Node'],
+  )
+})
+
+test('USB Command 4 recovers in place from dropped initial replies and dropped contacts, and fails cleanly when permanently unresponsive', async (t) => {
+  const first = contactInfo()
+  first[1] = 0x31
+  first.set(encode('Alpha\0'), 100)
+  const second = contactInfo()
+  second[1] = 0x32
+  second.set(encode('Bravo\0'), 100)
+
+  let opens = 0
+  let closes = 0
+  let contactAttempt = 0
+  const port = new FixturePort((command, serial) => {
+    const [code] = command
+    if (code === 22) {
+      serial.emit(...deviceInfo())
+    } else if (code === 1) {
+      serial.emit(...selfInfo())
+    } else if (code === 4) {
+      contactAttempt++
+      if (contactAttempt === 1) {
+        // 1st initial sync attempt: dropped initial Command 4 reply (silent radio).
+        return
+      }
+      if (contactAttempt === 2) {
+        // 2nd initial sync attempt: dropped contact frame (1 of 2 contacts before contactsEnd).
+        serial.emit(2, 2, 0, 0, 0)
+        serial.emit(...first)
+        serial.emit(4, 0, 0, 0, 0)
+        return
+      }
+      if (contactAttempt === 4) {
+        // Mid-session direct-message contact refresh hits ERR_CODE_BAD_STATE ([1, 9]) once, then recovers.
+        serial.emit(1, 9)
+        return
+      }
+      serial.emit(2, 2, 0, 0, 0)
+      serial.emit(...first)
+      serial.emit(...second)
+      serial.emit(4, 0, 0, 0, 0)
+    } else if (code === 2) {
+      serial.emit(6, 0, 1, 2, 3, 4, 10, 0, 0, 0)
+    } else {
+      assert.fail(`Unexpected command ${code}`)
+    }
+  })
+  const baseOpen = port.open.bind(port)
+  const baseClose = port.close.bind(port)
+  port.open = async (options) => { opens++; return baseOpen(options) }
+  port.close = async () => { closes++; return baseClose() }
+
+  const session = sessionWith(port, 300, {
+    contactInitialTimeoutMs: 25,
+    contactTimeoutMs: 80,
+    partialFrameIdleMs: 15,
+    contactRetries: 2,
+  })
+  t.after(() => session.disconnect())
+
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  assert.equal(contactAttempt, 3)
+  assert.deepEqual(session.getSnapshot().contacts.map(({ name }) => name), ['Alpha', 'Bravo'])
+
+  // Mid-session readContacts (inside sendDirect) also recovers in place without closing USB.
+  const radioKey = session.getSnapshot().device.publicKey
+  const receipt = await session.sendDirect(radioKey, first.slice(1, 33).reduce((s, b) => s + b.toString(16).padStart(2, '0'), ''), 100, 0, 'hello')
+  assert.equal(receipt.expectedAck, '01020304')
+  assert.equal(contactAttempt, 5)
+  assert.equal(opens, 1)
+  assert.equal(closes, 0)
+  await session.disconnect()
+  assert.equal(closes, 1)
+
+  // Permanently unresponsive Command 4 exhausts retries, surfaces the Command 4 timeout error, and closes cleanly.
+  let hungCloses = 0
+  let hungContacts = 0
+  const hungPort = new FixturePort(([code], serial) => {
+    if (code === 22) serial.emit(...deviceInfo())
+    else if (code === 1) serial.emit(...selfInfo())
+    else if (code === 4) { hungContacts++ }
+    else assert.fail(`Unexpected command ${code}`)
+  })
+  const baseHungClose = hungPort.close.bind(hungPort)
+  hungPort.close = async () => { hungCloses++; return baseHungClose() }
+  const hungLocks = fixtureLocks()
+  const hungSession = new CompanionSession({
+    environment: { secureContext: true, serial: { requestPort: async () => hungPort, getPorts: async () => [] } },
+    timeoutMs: 40,
+    contactInitialTimeoutMs: 20,
+    contactTimeoutMs: 30,
+    partialFrameIdleMs: 15,
+    contactRetries: 2,
+    locks: hungLocks,
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+  })
+  await hungSession.connect()
+  assert.equal(hungSession.getSnapshot().phase, 'error')
+  assert.equal(hungSession.getSnapshot().error?.code, 'timeout')
+  assert.equal(hungSession.getSnapshot().error?.message, 'Companion command 4 timed out. Reconnect before retrying.')
+  assert.equal(hungContacts, 3)
+  assert.equal(hungCloses, 1)
+  assert.equal(hungPort.closed, true)
+
+  let lockAvailable = false
+  await hungLocks.request('packet-pigeon-usb-session', { ifAvailable: true }, async (lock) => {
+    lockAvailable = lock !== null
+  })
+  assert.equal(lockAvailable, true)
+})
+
+test('large 350-contact burst during initialize throttles progress snapshot updates while preserving boundary events', async (t) => {
+  const totalContacts = 350
+  const records = Array.from({ length: totalContacts }, (_, index) => {
+    const record = contactInfo()
+    record[1] = index & 0xff
+    record[2] = (index >> 8) & 0xff
+    record.set(encode(`Node-${index}\0`), 100)
+    return record
+  })
+
+  let currentNow = 1_000
+  const port = new FixturePort(([code], serial) => {
+    if (code === 22) serial.emit(...deviceInfo())
+    else if (code === 1) serial.emit(...selfInfo())
+    else if (code === 4) {
+      const chunks = [response(2, totalContacts & 0xff, (totalContacts >> 8) & 0xff, 0, 0)]
+      for (let index = 0; index < records.length; index++) {
+        chunks.push(response(...records[index]))
+      }
+      chunks.push(response(4, 0, 0, 0, 0))
+      const totalBytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+      const combined = new Uint8Array(totalBytes)
+      let offset = 0
+      for (const chunk of chunks) {
+        combined.set(chunk, offset)
+        offset += chunk.length
+      }
+      serial.incoming.enqueue(combined)
+    } else assert.fail(`Unexpected command ${code}`)
+  })
+
+  const session = sessionWith(port, 1_000, { now: () => currentNow })
+  t.after(() => session.disconnect())
+
+  const contactProgressUpdates = []
+  session.subscribe(() => {
+    const { progress } = session.getSnapshot()
+    if (progress?.stage === 'contacts') {
+      contactProgressUpdates.push({ completed: progress.completed, total: progress.total })
+    }
+  })
+
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.equal(session.getSnapshot().contacts.length, totalContacts)
+  assert.equal(session.getSnapshot().contacts[0].name, 'Node-0')
+  assert.equal(session.getSnapshot().contacts[349].name, 'Node-349')
+
+  assert.ok(
+    contactProgressUpdates.length < 15,
+    `expected throttled contact progress updates, got ${contactProgressUpdates.length}`,
+  )
+  assert.equal(
+    contactProgressUpdates.some(({ completed, total }) => completed === 0 && total === totalContacts),
+    true,
+  )
+  assert.equal(
+    contactProgressUpdates.some(({ completed, total }) => completed === 1 && total === totalContacts),
+    true,
+  )
+  assert.equal(
+    contactProgressUpdates.some(({ completed, total }) => completed === totalContacts && total === totalContacts),
+    true,
+  )
+})
+
+test('non-USB (Bluetooth and LAN) Command 4 failures remain single-shot without USB resync retries', async (t) => {
+  // 1. Bluetooth single-shot Command 4 failure
+  const tx = new EventTarget()
+  tx.properties = { notify: true }
+  tx.startNotifications = async () => tx
+  const bleCommands = []
+  const rx = new EventTarget()
+  rx.properties = { write: true }
+  rx.writeValueWithResponse = async (bytes) => {
+    const command = [...bytes]
+    bleCommands.push(command)
+    const emitBle = (payload) => {
+      const data = Uint8Array.from(payload)
+      tx.value = new DataView(data.buffer)
+      tx.dispatchEvent(new Event('characteristicvaluechanged'))
+    }
+    if (command[0] === 22) emitBle(deviceInfo())
+    else if (command[0] === 1) emitBle(selfInfo())
+    else if (command[0] === 4) {
+      // Drop reply so Command 4 times out.
+    }
+  }
+  const bleDevice = Object.assign(new EventTarget(), {
+    id: 'ble-radio-1',
+    gatt: {
+      connected: true,
+      async connect() { return this },
+      disconnect() { this.connected = false },
+      async getPrimaryService(uuid) {
+        assert.equal(uuid, meshCoreBluetooth.service)
+        return {
+          async getCharacteristic(charUuid) {
+            if (charUuid === meshCoreBluetooth.receive) return rx
+            if (charUuid === meshCoreBluetooth.transmit) return tx
+            throw new Error(`Unexpected characteristic ${charUuid}`)
+          },
+        }
+      },
+    },
+  })
+  const bleSession = new CompanionSession({
+    bluetoothEnvironment: {
+      secureContext: true,
+      bluetooth: { requestDevice: async () => bleDevice, getDevices: async () => [bleDevice] },
+    },
+    timeoutMs: 30,
+    contactInitialTimeoutMs: 20,
+    contactTimeoutMs: 30,
+    contactRetries: 2,
+    locks: fixtureLocks(),
+    repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+  })
+  await bleSession.connectBluetooth()
+  assert.equal(bleSession.getSnapshot().phase, 'error')
+  assert.equal(bleSession.getSnapshot().error?.code, 'timeout')
+  assert.equal(bleCommands.filter(([code]) => code === 4).length, 1)
+  assert.equal(bleCommands.filter(([code]) => code === 1).length, 1)
+
+  // 2. LAN single-shot Command 4 failure
+  const lanCommands = []
+  const wss = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    path: lanSocketPath,
+    handleProtocols: (protocols) => protocols.has(lanSocketProtocol) ? lanSocketProtocol : false,
+  })
+  await once(wss, 'listening')
+  t.after(() => new Promise((resolve) => wss.close(() => resolve())))
+  wss.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const bytes = new Uint8Array(raw)
+      const command = [...bytes.slice(3)]
+      lanCommands.push(command)
+      if (command[0] === 22) socket.send(response(...deviceInfo()))
+      else if (command[0] === 1) socket.send(response(...selfInfo()))
+      else if (command[0] === 4) {
+        // Send contactsStart(2) + 1 contact + contactsEnd (dropped contact on LAN does not trigger USB resync retry;
+        // or drop reply to verify timeout is single-shot).
+      }
+    })
+  })
+  const { port: lanPort } = wss.address()
+  const previousLocation = globalThis.location
+  globalThis.location = { protocol: 'http:', hostname: '127.0.0.1', host: `127.0.0.1:${lanPort}` }
+  try {
+    const lanSession = new CompanionSession({
+      timeoutMs: 30,
+      contactInitialTimeoutMs: 20,
+      contactTimeoutMs: 30,
+      contactRetries: 2,
+      locks: fixtureLocks(),
+      repeaterPasswords: new RememberedRepeaterPasswords(new IDBFactory()),
+    })
+    await lanSession.connectLan()
+    assert.equal(lanSession.getSnapshot().phase, 'error')
+    assert.equal(lanSession.getSnapshot().error?.code, 'timeout')
+    assert.equal(lanCommands.filter(([code]) => code === 4).length, 1)
+    assert.equal(lanCommands.filter(([code]) => code === 1).length, 1)
+  } finally {
+    if (previousLocation === undefined) delete globalThis.location
+    else globalThis.location = previousLocation
+  }
+})
+
 
