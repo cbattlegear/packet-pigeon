@@ -21,6 +21,10 @@ remove this browser's copy. A login already in progress can still reach the repe
 The browser stores the password encrypted with a browser-held key. Scripts
 or extensions with access to the app can use that key to read the password.
 Clearing site data also removes the saved password.
+Saving new passphrase-encrypted browser vault entries is retired; if an earlier
+session already saved one for the selected radio and repeater, **Encrypted
+password in this browser** remains available so you can unlock it to log in
+(without copying it into **Remember password**) or delete it.
 
 If the radio sent a login and the repeater timed out, or you stopped waiting,
 you can log in again on the same connection. After a retry reply, the app makes

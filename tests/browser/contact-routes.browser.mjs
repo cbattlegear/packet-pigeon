@@ -273,6 +273,45 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
   await page.getByRole('button', { name: 'Forget remembered password' }).click()
   await resume.waitFor({ state: 'detached' })
   assert.equal(await page.evaluate(() => window.radioChanges.length), beforeForget)
+  assert.equal(await page.getByText('Encrypted password in this browser').count(), 0)
+  const legacyKey = await page.evaluate(async () => {
+    const encoder = new TextEncoder()
+    const key = `packet-pigeon:repeater-credential:v1:${'ab'.repeat(32)}:${'bc33' + '11'.repeat(30)}`
+    const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const material = await crypto.subtle.importKey('raw', encoder.encode('correct horse battery'), 'PBKDF2', false, ['deriveKey'])
+    const cipherKey = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: 600_000, hash: 'SHA-256' }, material,
+      { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+    )
+    const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: encoder.encode(key) }, cipherKey, encoder.encode('legacy-pass'),
+    ))
+    localStorage.setItem(key, JSON.stringify({ version: 1, salt: hex(salt), iv: hex(iv), ciphertext: hex(ciphertext) }))
+    window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }))
+    return key
+  })
+  const legacyDisclosure = panel.locator('summary', { hasText: 'Encrypted password in this browser' })
+  await legacyDisclosure.waitFor()
+  assert.equal(await panel.getByRole('button', { name: 'Save encrypted password' }).count(), 0)
+  await page.getByRole('checkbox', { name: 'Remember password' }).check()
+  await legacyDisclosure.click()
+  await panel.getByLabel('Encryption passphrase').fill('correct horse battery')
+  await panel.getByRole('button', { name: 'Unlock and log in', exact: true }).click()
+  await page.getByText(/Login reported guest access/).waitFor()
+  assert.deepEqual(
+    await page.evaluate(() => window.radioChanges.at(-1).slice(33)),
+    [...new TextEncoder().encode('legacy-pass'), 0],
+  )
+  await panel.getByRole('button', { name: 'Switch access', exact: true }).click()
+  assert.equal(await resume.count(), 0)
+  await legacyDisclosure.click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await panel.getByRole('button', { name: 'Delete encrypted password', exact: true }).click()
+  await panel.getByText('Encrypted password deleted from this browser.').waitFor()
+  assert.equal(await page.getByText('Encrypted password in this browser').count(), 0)
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), legacyKey), null)
   await page.getByLabel('Repeater password').fill('fixture')
   await page.getByRole('checkbox', { name: 'Remember password' }).check()
   await page.getByRole('button', { name: 'Log in', exact: true }).click()
