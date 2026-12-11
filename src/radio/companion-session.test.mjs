@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { IDBFactory } from 'fake-indexeddb'
 import { WebSocketServer } from 'ws'
 import { CompanionSession, getWebSerialSupport } from './index.ts'
+import { backupPublicKey } from './identity-backup.ts'
 import { lanSocketPath, lanSocketProtocol } from './lan-bridge.ts'
 import { meshCoreBluetooth } from './web-bluetooth.ts'
 import { SerialFrameDecoder } from './web-serial.ts'
@@ -4094,7 +4095,7 @@ test('USB Command 4 recovers in place from a truncated contact frame trapping EN
   )
 })
 
-test('USB Command 4 recovers in place from dropped initial replies and dropped contacts, and fails cleanly when permanently unresponsive', async (t) => {
+test('USB Command 4 recovers in place from dropped initial replies and missing contactsEnd, and fails cleanly when permanently unresponsive', async (t) => {
   const first = contactInfo()
   first[1] = 0x31
   first.set(encode('Alpha\0'), 100)
@@ -4118,10 +4119,9 @@ test('USB Command 4 recovers in place from dropped initial replies and dropped c
         return
       }
       if (contactAttempt === 2) {
-        // 2nd initial sync attempt: dropped contact frame (1 of 2 contacts before contactsEnd).
+        // 2nd initial sync attempt: stream stalls mid-burst without contactsEnd.
         serial.emit(2, 2, 0, 0, 0)
         serial.emit(...first)
-        serial.emit(4, 0, 0, 0, 0)
         return
       }
       if (contactAttempt === 4) {
@@ -4146,7 +4146,7 @@ test('USB Command 4 recovers in place from dropped initial replies and dropped c
 
   const session = sessionWith(port, 300, {
     contactInitialTimeoutMs: 25,
-    contactTimeoutMs: 80,
+    contactTimeoutMs: 40,
     partialFrameIdleMs: 15,
     contactRetries: 2,
   })
@@ -4375,5 +4375,145 @@ test('non-USB (Bluetooth and LAN) Command 4 failures remain single-shot without 
     else globalThis.location = previousLocation
   }
 })
+
+test('USB Command 4 accepts fewer streamed contacts than CONTACTS_START when lastmod == 0 entries are skipped and emits final progress', async (t) => {
+  const streamed = [0, 1, 2].map((index) => {
+    const record = contactInfo()
+    record[1] = 0x41 + index
+    record.set(encode(`Active-${index}\0`), 100)
+    return record
+  })
+
+  let contactQueries = 0
+  let appStarts = 0
+  let closes = 0
+  const port = new FixturePort(([code], serial) => {
+    if (code === 22) serial.emit(...deviceInfo())
+    else if (code === 1) {
+      appStarts++
+      serial.emit(...selfInfo())
+    } else if (code === 4) {
+      contactQueries++
+      // Firmware advertises 5 total slots (2 have lastmod == 0) and streams 3 contacts before valid END_OF_CONTACTS.
+      serial.emit(2, 5, 0, 0, 0)
+      for (const record of streamed) serial.emit(...record)
+      serial.emit(4, 0, 0, 0, 0)
+    } else assert.fail(`Unexpected command ${code}`)
+  })
+  const baseClose = port.close.bind(port)
+  port.close = async () => { closes++; return baseClose() }
+
+  const session = sessionWith(port, 500, { now: () => 1_000 })
+  t.after(() => session.disconnect())
+
+  const contactProgressUpdates = []
+  session.subscribe(() => {
+    const { progress } = session.getSnapshot()
+    if (progress?.stage === 'contacts') {
+      contactProgressUpdates.push({ completed: progress.completed, total: progress.total })
+    }
+  })
+
+  await session.connect()
+  assert.equal(session.getSnapshot().phase, 'ready')
+  assert.equal(contactQueries, 1)
+  assert.equal(appStarts, 1)
+  assert.equal(closes, 0)
+  assert.deepEqual(
+    session.getSnapshot().contacts.map(({ name }) => name),
+    ['Active-0', 'Active-1', 'Active-2'],
+  )
+  assert.deepEqual(contactProgressUpdates.at(-1), { completed: 3, total: 3 })
+})
+
+test('restoreDeviceIdentity validates USB Command 4 resync against expectedPublicKey after writeBackupIdentity switches radio identity', async (t) => {
+  const replacementKey = new Uint8Array(64)
+  replacementKey[0] = 8
+  replacementKey[31] = 0x40
+  const expectedPublicKey = backupPublicKey(replacementKey)
+  const expectedPublicKeyBytes = Uint8Array.from(Buffer.from(expectedPublicKey, 'hex'))
+
+  let activeSelfKeyBytes = new Uint8Array(32).fill(0xab)
+  let postIdentityContactReads = 0
+  let identityWritten = false
+  let reboots = 0
+  const addedContacts = []
+
+  const port = new FixturePort((command, serial) => {
+    const [code] = command
+    if (code === 22) {
+      serial.emit(...deviceInfo())
+    } else if (code === 1) {
+      const info = selfInfo()
+      info.set(activeSelfKeyBytes, 4)
+      serial.emit(...info)
+    } else if (code === 4) {
+      if (identityWritten) {
+        postIdentityContactReads++
+        if (postIdentityContactReads === 1) {
+          // Recoverable USB Command 4 failure right after writeBackupIdentity switched _self_id.
+          serial.emit(1, 9)
+          return
+        }
+      }
+      serial.emit(2, 0, 0, 0, 0)
+      serial.emit(4, 0, 0, 0, 0)
+    } else if (code === 24) {
+      identityWritten = true
+      activeSelfKeyBytes = expectedPublicKeyBytes
+      serial.emit(0)
+    } else if (code === 9) {
+      addedContacts.push(new TextDecoder().decode(Uint8Array.from(command).subarray(100, 132)).split('\0')[0])
+      serial.emit(0)
+    } else if (code === 19) {
+      reboots++
+    } else {
+      assert.fail(`Unexpected command ${code}`)
+    }
+  })
+
+  const session = sessionWith(port, 300, {
+    contactInitialTimeoutMs: 25,
+    contactTimeoutMs: 60,
+    partialFrameIdleMs: 15,
+    contactRetries: 2,
+  })
+  t.after(() => session.disconnect())
+
+  await session.connect()
+  const initialRadioKey = session.getSnapshot().device.publicKey
+  assert.equal(initialRadioKey, 'ab'.repeat(32))
+  assert.notEqual(expectedPublicKey, initialRadioKey)
+
+  const backupContacts = [{
+    publicKey: 'cd'.repeat(32),
+    name: 'Restored Peer',
+    type: 1,
+    flags: 0,
+    pathLength: 0xff,
+    pathHex: '',
+    lastAdvertisedAt: 100,
+    latitude: 0,
+    longitude: 0,
+  }]
+
+  const results = await session.restoreDeviceIdentity(
+    initialRadioKey,
+    replacementKey.slice(),
+    expectedPublicKey,
+    backupContacts,
+    async () => {},
+    new AbortController().signal,
+  )
+
+  assert.equal(postIdentityContactReads, 3)
+  assert.deepEqual(addedContacts, ['Restored Peer'])
+  assert.equal(reboots, 1)
+  assert.deepEqual(
+    results.map(({ label, status }) => ({ label, status })),
+    [{ label: 'Restored Peer', status: 'saved' }],
+  )
+})
+
 
 

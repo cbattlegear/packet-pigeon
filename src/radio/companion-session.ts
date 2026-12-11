@@ -1164,7 +1164,7 @@ export class CompanionSession {
       return result.policy
     })
   )
-  private async resyncUsbContacts(link: SerialLink) {
+  private async resyncUsbContacts(link: SerialLink, expectedKey = this.expectedKey) {
     let ignoredPreSelf = 0
     await link.request(appStartCommand(), (frame) => {
       if (ignoredPreSelf < maxResyncIgnoredFrames && (
@@ -1182,7 +1182,7 @@ export class CompanionSession {
       const capabilities = this.snapshot.device?.capabilities
       if (capabilities) {
         const self = decodeSelf(frame, capabilities)
-        if (this.expectedKey && self.publicKey !== this.expectedKey) {
+        if (expectedKey && self.publicKey !== expectedKey) {
           throw new CompanionError(
             'identity',
             'The reconnected device belongs to a different radio. Use a connection button to choose the correct device.',
@@ -1201,6 +1201,7 @@ export class CompanionSession {
     link: SerialLink,
     progress?: (status: SyncProgress) => void,
     signal?: AbortSignal,
+    expectedKey = this.expectedKey,
   ) {
     const usb = this.snapshot.transport === 'usb'
     const maxAttempts = usb ? 1 + this.contactRetries : 1
@@ -1219,11 +1220,8 @@ export class CompanionSession {
           } else {
             expectResponse(frame, Response.contact, Response.contactsEnd)
             if (frame[0] === Response.contactsEnd) {
-              if (usb && contacts.length < total) {
-                throw new CompanionError(
-                  'protocol',
-                  `Companion contact stream ended early (${contacts.length} of ${total} contacts).`,
-                )
+              if (contacts.length < total) {
+                progress?.({ stage: 'contacts', completed: contacts.length, total: contacts.length })
               }
               return { value: undefined }
             }
@@ -1250,7 +1248,7 @@ export class CompanionSession {
           throw error
         }
         try {
-          await this.resyncUsbContacts(link)
+          await this.resyncUsbContacts(link, expectedKey)
         } catch (resyncError) {
           if (resyncError instanceof CompanionError && (resyncError.code === 'timeout' || resyncError.code === 'protocol')) {
             link.abort(error)
@@ -1812,7 +1810,13 @@ export class CompanionSession {
         const connected = () => this.attempt?.link === link && this.snapshot.phase === 'ready'
         try {
           results = await restoreContactsAfterIdentity(link, before, contacts, signal,
-            { ownKey: expectedPublicKey, firmware, capacity, connected, readContacts: () => this.readContacts(link, undefined, signal) },
+            {
+              ownKey: expectedPublicKey,
+              firmware,
+              capacity,
+              connected,
+              readContacts: () => this.readContacts(link, undefined, signal, expectedPublicKey),
+            },
             async () => {
               await syncMessages(expectedPublicKey, () => this.reserveReceipt(link, radioKey), signal)
               signal.throwIfAborted()
