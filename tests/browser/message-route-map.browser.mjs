@@ -63,6 +63,7 @@ test('incoming messages show plain hop counts in chat, clickable hops in Message
     }
     const contacts = [
       makeContact('Alice', 1, [0xcd, 0x01, 0x02, 0x03, 0x04, 0x05], 40.10, -90.20),
+      makeContact('Amber', 1, [0xa1, 0x99], 40.08, -90.18),
       makeContact('Hilltop', 2, [0xa1, 0x11], 40.05, -90.15),
       makeContact('Unrelated Relay', 2, [0xe4, 0x44], 40.03, -90.12),
     ]
@@ -137,19 +138,25 @@ test('incoming messages show plain hop counts in chat, clickable hops in Message
   const channelText = 'Bob: Channel route check'
   const channelTs = 1703123500
   const channelWire = encryptChannelText(secretHex, channelTs, channelText)
+  const unknownHopText = 'Cara: Unknown repeater hop'
+  const unknownHopTs = channelTs + 2
+  const unknownHopWire = encryptChannelText(secretHex, unknownHopTs, unknownHopText)
 
-  await page.evaluate(({ dmDirectText, dmFloodText, dmWire, channelText, channelTs, channelWire }) => {
+  await page.evaluate(({ dmDirectText, dmFloodText, dmWire, channelText, channelTs, channelWire, unknownHopText, unknownHopTs, unknownHopWire }) => {
     const encode = new TextEncoder()
     const tsBytes = (ts) => [ts & 255, (ts >> 8) & 255, (ts >> 16) & 255, ts >>> 24]
     // Even if an encrypted TXT_MSG 0x88 packet is observed, flood DM hop hashes remain unset
     window.emitRouteFixture([0x88, 24, 192, 0x09, 2, 0xa1, 0xb2, ...dmWire])
     window.emitRouteFixture([0x88, 20, 195, 0x15, 2, 0xa1, 0xb2, ...channelWire])
+    // Hop 0xcd shares Alice's 1-byte prefix, but Alice is a chat contact (role 1), not a repeater
+    window.emitRouteFixture([0x88, 18, 194, 0x15, 1, 0xcd, ...unknownHopWire])
     window.queueRouteReceipt([16, 24, 0, 0, 0xcd, 0x01, 0x02, 0x03, 0x04, 0x05, 0xff, 0, ...tsBytes(1703123485), ...encode.encode(dmDirectText)])
     window.queueRouteReceipt([16, 24, 0, 0, 0xcd, 0x01, 0x02, 0x03, 0x04, 0x05, 2, 0, ...tsBytes(1703123490), ...encode.encode(dmFloodText)])
     window.queueRouteReceipt([17, 20, 0, 0, 0, 2, 0, ...tsBytes(channelTs), ...encode.encode(channelText)])
     window.queueRouteReceipt([17, 16, 0, 0, 0, 2, 0, ...tsBytes(channelTs + 1), ...encode.encode('Eve: Offline queued')])
+    window.queueRouteReceipt([17, 18, 0, 0, 0, 1, 0, ...tsBytes(unknownHopTs), ...encode.encode(unknownHopText)])
     window.emitRouteFixture([0x83])
-  }, { dmDirectText, dmFloodText, dmWire, channelText, channelTs, channelWire })
+  }, { dmDirectText, dmFloodText, dmWire, channelText, channelTs, channelWire, unknownHopText, unknownHopTs, unknownHopWire })
 
   // 1. Chat rows show plain `n hops` text with zero `.chat-path-button` elements and no `Show route on map` menu item
   await page.getByRole('button', { name: /Public/ }).click()
@@ -179,6 +186,9 @@ test('incoming messages show plain hop counts in chat, clickable hops in Message
   await valleyHop.waitFor()
   const hopBorder = await hilltopHop.evaluate((element) => getComputedStyle(element).borderTopWidth)
   assert.equal(hopBorder, '0px')
+
+  // Non-repeater contacts sharing a hop prefix neither make a known repeater ambiguous nor resolve unknown repeaters
+  assert.equal(await detailsDialog.getByText(/Amber|Ambiguous/).count(), 0)
 
   // Clicking a hop directly (without clicking Show path on map) opens the repeater-only path map
   await hilltopHop.click()
@@ -214,8 +224,19 @@ test('incoming messages show plain hop counts in chat, clickable hops in Message
   await page.locator('.node-pin').first().waitFor()
   assert.equal(await page.locator('.path-hop-tooltip').count(), 0)
 
-  // 4. Direct and flood DM rows show plain hop text (when present) and keep details strictly in Message details
+  // 4. Unknown repeater hop matching a chat contact's prefix stays unresolved and unmappable
   await page.getByRole('link', { name: 'Chats' }).click()
+  await page.getByRole('button', { name: /Public/ }).click()
+  const unknownHopRow = publicRegion.locator('.chat-message').filter({ hasText: 'Unknown repeater hop' })
+  await unknownHopRow.click({ button: 'right', position: { x: 20, y: 16 } })
+  await contextMenu.getByRole('button', { name: 'Message details', exact: true }).click()
+  await detailsDialog.getByRole('list', { name: 'Message path hops' }).getByText('cd · Unknown node', { exact: true }).waitFor()
+  assert.equal(await detailsDialog.getByText(/Alice/).count(), 0)
+  assert.equal(await detailsDialog.locator('.path-hop-link').count(), 0)
+  assert.equal(await detailsDialog.getByRole('button', { name: 'Show path on map', exact: true }).isDisabled(), true)
+  await detailsDialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+  // 5. Direct and flood DM rows show plain hop text (when present) and keep details strictly in Message details
   await page.getByRole('button', { name: /Alice/ }).click()
   const aliceRegion = page.getByRole('region', { name: 'Conversation with Alice' })
   await aliceRegion.getByText(dmFloodText, { exact: true }).waitFor()

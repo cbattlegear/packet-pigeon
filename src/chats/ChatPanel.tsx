@@ -93,16 +93,17 @@ function radioDataPathNodes(data: RadioData | null | undefined): PathNode[] {
   if (!data) return []
   const customNames = new Map((data.contactPreferences ?? []).map((entry) => [entry.publicKey.toLowerCase(), entry.customName]))
   return [
-    ...data.contacts.map(({ publicKey, name, details }) => ({
+    ...data.contacts.filter(({ details }) => details?.type === 2).map(({ publicKey, name, details }) => ({
       publicKey,
       name: customNames.get(publicKey.toLowerCase()) || name,
       position: contactPosition(details),
+      role: 2 as const,
     })),
-    ...discoveryPathNodes(discoveryEntries(data, data.contacts)),
+    ...discoveryPathNodes(discoveryEntries(data, data.contacts).filter((entry) => entry.role === 2)),
   ]
 }
 
-function mergedChatPathNodes(
+export function mergedChatPathNodes(
   data: RadioData,
   messageData: RadioData | null | undefined,
   live: RadioKey | null,
@@ -110,11 +111,12 @@ function mergedChatPathNodes(
   pathNodes: readonly PathNode[] | undefined,
   mapPathNodes: readonly PathNode[],
 ): PathNode[] {
+  const repeaters = (nodes: readonly PathNode[]) => nodes.filter(({ role }) => role === 2)
   return [
     ...radioDataPathNodes(data),
-    ...(live === radioKey && pathNodes ? pathNodes : []),
+    ...(live === radioKey && pathNodes ? repeaters(pathNodes) : []),
     ...(messageData && messageData !== data ? radioDataPathNodes(messageData) : []),
-    ...mapPathNodes,
+    ...repeaters(mapPathNodes),
   ]
 }
 
