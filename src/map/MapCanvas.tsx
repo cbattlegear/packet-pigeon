@@ -25,6 +25,7 @@ type MapCanvasProps = {
   profile: ProfileResult | null
   layers: readonly CoverageLayer[]
   displayPath: MapPath | null
+  pathOnly?: boolean
   onSelect: (node: MapNode) => void
   onPick: (point: Coordinates) => void
   tileRetry: number
@@ -34,7 +35,7 @@ type MapCanvasProps = {
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
 
 export function MapCanvas({
-  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, onSelect, onPick, tileRetry, onTileProblem,
+  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, pathOnly = false, onSelect, onPick, tileRetry, onTileProblem,
 }: MapCanvasProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
@@ -178,7 +179,7 @@ export function MapCanvas({
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
+    if (!map || pathOnly) return
     const overlay = layerGroup().addTo(map)
     function draw() {
       if (!map) return
@@ -234,11 +235,11 @@ export function MapCanvas({
       map.off('moveend', draw)
       overlay.remove()
     }
-  }, [nodes, selectedKey, self, onSelect, picking, onPick])
+  }, [nodes, selectedKey, self, pathOnly, onSelect, picking, onPick])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
+    if (!map || pathOnly) return
     const overlay = layerGroup().addTo(map)
     if (profile) {
       const segments: [number, number][][] = []
@@ -265,7 +266,7 @@ export function MapCanvas({
       }
     }
     return () => { overlay.remove() }
-  }, [profile, layers])
+  }, [profile, layers, pathOnly])
 
   useEffect(() => {
     const map = mapRef.current
@@ -275,11 +276,26 @@ export function MapCanvas({
     for (const segment of mapSegments({ ...displayPath, points: valid })) {
       polyline(segment.map(point), { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
     }
-    for (const { position } of valid) {
-      if (position) circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
+    const pins = valid.flatMap(({ label, position }, index) => {
+      if (!position) return []
+      const pin = circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
+      if (pathOnly && label) {
+        const tip = document.createElement('span')
+        tip.textContent = displayPath.connect === false ? label : `${index + 1}. ${label}`
+        pin.bindTooltip(tip, { permanent: true, direction: 'top', offset: [0, -8], className: 'path-hop-tooltip' })
+      }
+      return [pin]
+    })
+    return () => {
+      for (const pin of pins) {
+        const element = pin.getTooltip()?.getElement()
+        pin.unbindTooltip()
+        element?.remove()
+      }
+      overlay.clearLayers()
+      overlay.remove()
     }
-    return () => { overlay.remove() }
-  }, [displayPath])
+  }, [displayPath, pathOnly])
 
   return (
     <div

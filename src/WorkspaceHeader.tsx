@@ -27,17 +27,19 @@ function WorkspaceMenu({ name, label, children, current = false }: {
   </details>
 }
 
-export function WorkspaceHeader({ section, connection, deviceLabel, connected, controls }: {
+export function WorkspaceHeader({ section, connection, deviceLabel, connected, controls, onSelectSection }: {
   section: Section
   connection: string
   deviceLabel: string
   connected: boolean
   controls: ReactNode
+  onSelectSection?: (section: Section) => void
 }) {
   const link = (destination: Section) => <a key={destination} href={`#${destination.toLowerCase()}`}
+    onClick={() => onSelectSection?.(destination)}
     aria-current={section === destination ? 'page' : undefined}>{destination}</a>
   return <header className="app-header">
-    <a href="#chats" className="brand">Packet Pigeon</a>
+    <a href="#chats" className="brand" onClick={() => onSelectSection?.('Chats')}>Packet Pigeon</a>
     <nav className="workspace-nav" aria-label="Main navigation">
       {primarySections.map(link)}
       <WorkspaceMenu name="More" label={<>More <span className="menu-chevron" aria-hidden="true" /></>}

@@ -1,6 +1,6 @@
-import type { Coordinates, MapNode } from '../map/nodes.ts'
+import type { Coordinates, MapNode, NodeRole } from '../map/nodes.ts'
 
-export type PathNode = Pick<MapNode, 'publicKey' | 'name' | 'position'>
+export type PathNode = Pick<MapNode, 'publicKey' | 'name' | 'position'> & { role?: NodeRole | null }
 export type PathPoint = { label: string; position: Coordinates | null }
 export type MapPath = { title: string; points: PathPoint[]; connect?: boolean; description?: string }
 

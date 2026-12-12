@@ -181,10 +181,11 @@ test('distinguishes loading, absent cache, and refresh failures for the selected
   }
 })
 
-test('renders clickable hop trails from cached contacts and discoveries even when disconnected', async () => {
+test('renders plain hop counts on chat rows and clickable repeater hops in PathDetails', async () => {
   const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
   try {
     const { ChatPanel } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
+    const { PathDetails } = await vite.ssrLoadModule(fileURLToPath(new URL('../paths/PathDetails.tsx', import.meta.url)))
     const key = 'ab'.repeat(32)
     const hilltopKey = 'a1' + '11'.repeat(31)
     const valleyKey = 'b2' + '22'.repeat(31)
@@ -214,8 +215,82 @@ test('renders clickable hop trails from cached contacts and discoveries even whe
       onPathMap: () => {},
       cacheSaving: false, active: true, preferences: { ...defaultPreferences, pathMetadata: true }, locale: 'en',
     }))
-    assert.match(html, /class="chat-path-button" title="Show route on map">2 hops · Hilltop → Valley<\/button>/)
-    assert.match(html, /class="chat-path-button" title="View path details">1 hop · f9<\/button>/)
+    assert.match(html, /<span>2 hops<\/span>/)
+    assert.match(html, /<span>1 hop<\/span>/)
+    assert.doesNotMatch(html, /chat-path-button|Show route on map|Hilltop|Valley|f9/)
+
+    const nodes = [
+      { publicKey: hilltopKey, name: 'Hilltop', position: { lat: 40.05, lon: -90.15 }, role: 2 },
+      { publicKey: valleyKey, name: 'Valley', position: { lat: 40.0, lon: -90.1 }, role: 2 },
+    ]
+    const detailHtml = renderToStaticMarkup(createElement(PathDetails, {
+      title: 'Message path',
+      hashes: ['a1', 'b2'],
+      width: 1,
+      nodes,
+      showSummary: false,
+      onMap: () => {},
+    }))
+    assert.doesNotMatch(detailHtml, /2 hops · 1-byte hashes/)
+    assert.match(detailHtml, /<button type="button" class="path-hop-link"><code>a1<\/code> · Hilltop<\/button>/)
+    assert.match(detailHtml, /<button type="button" class="path-hop-link"><code>b2<\/code> · Valley<\/button>/)
+
+    const summaryHtml = renderToStaticMarkup(createElement(PathDetails, {
+      title: 'Trace path',
+      hashes: ['f9'],
+      width: 1,
+      nodes,
+      onMap: () => {},
+    }))
+    assert.match(summaryHtml, /1 hop · 1-byte hashes/)
+    assert.doesNotMatch(summaryHtml, /path-hop-link/)
+
+    const { mergedChatPathNodes } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
+    const { resolvePath } = await vite.ssrLoadModule(fileURLToPath(new URL('../paths/model.ts', import.meta.url)))
+    const contactDetails = (type, latitude = 40.1, longitude = -90.2) => ({
+      type, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0, latitude, longitude, lastModifiedAt: 0,
+    })
+    const candidates = mergedChatPathNodes(
+      {
+        contacts: [
+          { publicKey: hilltopKey, name: 'Hilltop', details: contactDetails(2, 40.05, -90.15) },
+          { publicKey: 'a1' + '99'.repeat(31), name: 'Amber Chat', details: contactDetails(1) },
+          { publicKey: 'cd' + '01'.repeat(31), name: 'Alice Chat', details: contactDetails(1) },
+          { publicKey: 'e1' + '33'.repeat(31), name: 'Study Room', details: contactDetails(3) },
+        ],
+        discoveries: [
+          { publicKey: valleyKey, name: 'Valley', type: 2, heardAt: 1000, latitude: 40.0, longitude: -90.1 },
+          { publicKey: 'cd' + '02'.repeat(31), name: 'Discovered Companion', type: 1, heardAt: 1000, latitude: 40.2, longitude: -90.3 },
+        ],
+        channels: [],
+        messages: [],
+        drafts: [],
+        preferences: null,
+      },
+      null,
+      key,
+      key,
+      [
+        { publicKey: 'cd' + '03'.repeat(31), name: 'Live Sensor', position: { lat: 40.3, lon: -90.4 }, role: 4 },
+        { publicKey: 'c3' + '44'.repeat(31), name: 'Live Relay', position: { lat: 40.4, lon: -90.5 }, role: 2 },
+      ],
+      [
+        { publicKey: 'a1' + '88'.repeat(31), name: 'Imported Companion', position: { lat: 40.5, lon: -90.6 }, role: 1 },
+        { publicKey: 'd4' + '55'.repeat(31), name: 'Imported Relay', position: { lat: 40.6, lon: -90.7 }, role: 2 },
+      ],
+    )
+    const resolved = resolvePath(['a1', 'b2', 'c3', 'd4', 'cd', 'e1'], candidates)
+    assert.deepEqual(
+      resolved.map(({ hash, matches, position }) => ({ hash, names: matches.map(({ name }) => name), mapped: position !== null })),
+      [
+        { hash: 'a1', names: ['Hilltop'], mapped: true },
+        { hash: 'b2', names: ['Valley'], mapped: true },
+        { hash: 'c3', names: ['Live Relay'], mapped: true },
+        { hash: 'd4', names: ['Imported Relay'], mapped: true },
+        { hash: 'cd', names: [], mapped: false },
+        { hash: 'e1', names: [], mapped: false },
+      ],
+    )
   } finally {
     await vite.close()
   }

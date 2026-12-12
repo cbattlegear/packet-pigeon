@@ -312,6 +312,7 @@ function App() {
       const activeSection = sectionFromHash()
       setShareDialog(null)
       setSetupError('')
+      if (activeSection !== 'Map') setDisplayPath(null)
       setNavigation((previous) => ({
         activeSection,
         hasOpenedChats: previous.hasOpenedChats || activeSection === 'Chats' || activeSection === 'Channels',
@@ -354,6 +355,7 @@ function App() {
   }, [])
 
   function showPathOnMap(path: MapPath) {
+    setContactFocus(null)
     setDisplayPath(path)
     window.location.hash = 'map'
   }
@@ -374,6 +376,7 @@ function App() {
       </a>
 
       <WorkspaceHeader section={activeSection} connection={connection} connected={snapshot.phase === 'ready'}
+        onSelectSection={() => setDisplayPath(null)}
         deviceLabel={canDisconnect && snapshot.device && snapshot.transport
           ? `${snapshot.device.name || 'Radio'} · ${transportName(snapshot.transport)}` : canDisconnect ? connection : 'Connect radio'}
         controls={<>
@@ -525,6 +528,7 @@ function App() {
               mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
               discoveredHops={discovery.data ? discoveredHops : undefined} discoveredRadio={discovery.key}
               onMap={(position, terrain) => {
+                setDisplayPath(null)
                 setContactFocus({ position, terrain })
                 window.location.hash = terrain ? 'tools' : 'map'
               }} />
@@ -540,6 +544,7 @@ function App() {
                 mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
                 pending={cacheStatus.pending}
                 session={session} openMap={() => {
+                  setDisplayPath(null)
                   setDiscoveryMapRequest((value) => value + 1)
                   window.location.hash = 'map'
                 }} />

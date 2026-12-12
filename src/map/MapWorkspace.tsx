@@ -113,6 +113,11 @@ export default function MapWorkspace({
   }), [nodes, deferredSearch, role, favoritesOnly])
   const selected = selection ? nodes.get(selection) : undefined
   const positions = useMemo(() => filtered.flatMap(({ position }) => mapPosition(position) ? [position] : []), [filtered])
+  const pathPositions = useMemo(
+    () => displayPath ? displayPath.points.flatMap(({ position }) => mapPosition(position) ? [position] : []) : [],
+    [displayPath],
+  )
+  const fitPositions = displayPath ? pathPositions : positions
   const pageSize = 30
   const page = Math.min(resultPage, Math.max(0, Math.ceil(filtered.length / pageSize) - 1))
 
@@ -127,6 +132,7 @@ export default function MapWorkspace({
     else setEnd(fields)
     setPicking(null)
   }, [])
+  const focusingContact = contactFocus !== appliedContactFocus && contactFocus !== null
   if (contactFocus !== appliedContactFocus) {
     setAppliedContactFocus(contactFocus)
     if (contactFocus) {
@@ -145,7 +151,13 @@ export default function MapWorkspace({
   }
   if (displayPath !== shownPath) {
     setShownPath(displayPath)
-    if (displayPath) setFocus(displayPath.points.flatMap(({ position }) => mapPosition(position) ? [position] : []))
+    if (displayPath) {
+      setPicking(null)
+      setSelection(null)
+      setFocus(displayPath.points.flatMap(({ position }) => mapPosition(position) ? [position] : []))
+    } else if (!focusingContact && positions.length) {
+      setFocus([...positions])
+    }
   }
   const pickFromMap = useCallback((position: Coordinates) => {
     if (picking === 'share') {
@@ -227,37 +239,39 @@ export default function MapWorkspace({
 
   const mapView = <div className="map-browser" key="map" ref={mapBrowser}>
       <div className="map-toolbar">
-        {showTerrain && <button type="button" onClick={viewPlanner}>Back to calculator</button>}
-        <button type="button" onClick={() => setFocus([...positions])} disabled={!positions.length}>Fit points</button>
-        <label><span id="map-source-label">Node source</span>
-          <select value={source} aria-labelledby="map-source-label" onChange={(event) => {
-            setSource(event.currentTarget.value as NodeSource)
-            setSelection(null)
-            setResultPage(0)
-          }}>
-            {Object.entries(sourceTitles).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
-          </select>
-        </label>
-        <details className="map-tool-menu"><summary>Map actions</summary><div className="map-tool-items">
-        <button type="button" onClick={locate} disabled={locating}>
-          {locating ? 'Finding location…' : 'Show my location'}
-        </button>
-        {onSharePosition && <button type="button" onClick={() => setPicking('share')}>Pick a location for Chats</button>}
-        {myLocation && <button type="button" onClick={() => {
-          setMyLocation(null)
-          setLocationMessage('')
-        }}>Clear my location</button>}
-        </div></details>
+        {!displayPath && showTerrain && <button type="button" onClick={viewPlanner}>Back to calculator</button>}
+        <button type="button" onClick={() => setFocus([...fitPositions])} disabled={!fitPositions.length}>Fit points</button>
+        {!displayPath && <>
+          <label><span id="map-source-label">Node source</span>
+            <select value={source} aria-labelledby="map-source-label" onChange={(event) => {
+              setSource(event.currentTarget.value as NodeSource)
+              setSelection(null)
+              setResultPage(0)
+            }}>
+              {Object.entries(sourceTitles).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+            </select>
+          </label>
+          <details className="map-tool-menu"><summary>Map actions</summary><div className="map-tool-items">
+          <button type="button" onClick={locate} disabled={locating}>
+            {locating ? 'Finding location…' : 'Show my location'}
+          </button>
+          {onSharePosition && <button type="button" onClick={() => setPicking('share')}>Pick a location for Chats</button>}
+          {myLocation && <button type="button" onClick={() => {
+            setMyLocation(null)
+            setLocationMessage('')
+          }}>Clear my location</button>}
+          </div></details>
+        </>}
         {tileProblem && <div className="map-tile-status">
           <span role="status">{tileProblem === 'partial' ? 'Some map tiles didn’t load.' : 'Map tiles couldn’t load.'}</span>
           <button type="button" onClick={() => setTileRetry((value) => value + 1)}>Retry map tiles</button>
         </div>}
       </div>
-      {source === 'discovery' && <p className="map-help"><a href="#discovery">Browse discovery history and radio paths</a></p>}
-      {locationMessage && <p role="status" className="map-help">{locationMessage}</p>}
+      {!displayPath && source === 'discovery' && <p className="map-help"><a href="#discovery">Browse discovery history and radio paths</a></p>}
+      {!displayPath && locationMessage && <p role="status" className="map-help">{locationMessage}</p>}
       <div className="map-layout">
         <div className="map-canvas-panel" ref={mapPanel}>
-          {picking && <div className="map-notice" role="status">
+          {!displayPath && picking && <div className="map-notice" role="status">
             {picking === 'share' ? 'Select a point to make it available in Chats.' : `Select the ${picking} point on the map.`}
             <button type="button" onClick={() => setPicking(null)}>Cancel selection</button>
           </div>}
@@ -267,9 +281,10 @@ export default function MapWorkspace({
             self={self}
             focus={focus}
             profile={profile}
-            picking={picking !== null}
+            picking={!displayPath && picking !== null}
             layers={coverage}
             displayPath={routeLayer}
+            pathOnly={displayPath !== null}
             onSelect={chooseNode}
             onPick={pickFromMap}
             tileRetry={tileRetry}
@@ -277,101 +292,104 @@ export default function MapWorkspace({
           />
         </div>
         <div className="map-panel">
-          <h3>Nodes</h3>
-          {displayPath && <section className="map-node-detail"
-            aria-label={displayPath.connect === false ? 'Displayed map points' : 'Displayed route'}>
-            <h4>{displayPath.title}</h4>
-            {displayPath.description && <p>{displayPath.description}</p>}
-            <ol>{displayPath.points.map(({ label, position }, index) => <li key={index}>
-              {label}{!mapPosition(position) && ' · Position unavailable'}
-            </li>)}</ol>
-            {clearPath && <button type="button" onClick={clearPath}>
-              {displayPath.connect === false ? 'Clear displayed points' : 'Clear displayed path'}
-            </button>}
-          </section>}
-          {traceSelection.length > 0 && changeTraceSelection && <section className="map-node-detail" aria-label="Selected trace repeaters">
-            <h4>Selected trace repeaters</h4>
-            <ol>{traceSelection.map((node, index) => <li key={index}>{node.name}</li>)}</ol>
-            <div className="map-actions">
-              {reviewTrace && <button type="button" onClick={reviewTrace}>Review map trace</button>}
-              <button type="button" onClick={() => changeTraceSelection(traceSelection.slice(0, -1))}>Remove last repeater</button>
-              <button type="button" onClick={() => changeTraceSelection([])}>Clear trace selection</button>
-            </div>
-          </section>}
-          {selected && <div className="map-node-detail">
-            <h4>{selected.name}</h4>
-            <p>{roles[selected.role]} · {sourceTitles[selected.source]}</p>
-            {savedContactKeys?.has(selected.publicKey) && onOpenContact && <button type="button" className="map-primary"
-              onClick={() => onOpenContact(selected.publicKey)}>Open contact</button>}
-            <details>
-              <summary>Node details</summary>
-              <code>{selected.publicKey}</code>
-              <p>{mapPosition(selected.position) ? formatPosition(selected.position)
-                : selected.position ? 'Outside supported map latitude' : 'No coordinates available'}</p>
-              {mapPosition(selected.position) && self && (
-                <p>{(distanceBetween(self, selected.position) / 1_000).toFixed(1)} km from my location</p>
-              )}
-            </details>
-            <div className="map-actions">
-              <button type="button" onClick={() => toggleFavorite(selected)}>
-                {selected.favorite ? 'Remove favorite' : 'Add favorite'}
-              </button>
-              {onSharePosition && mapPosition(selected.position) && <button type="button"
-                onClick={() => onSharePosition(selected.position!)}>Use location in Chats</button>}
-              {selected.role === 2 && mapPosition(selected.position) && <>
-                {changeTraceSelection && <button type="button" disabled={traceSelection.length >= 63}
-                  onClick={() => changeTraceSelection([...traceSelection, selected])}>Add repeater to trace</button>}
-                <button type="button" onClick={() => putCoordinate('start', selected.position!)}>Use as start</button>
-                <button type="button" onClick={() => putCoordinate('end', selected.position!)}>Use as end</button>
-              </>}
-              {selected.source === 'public' && <a target="_blank" rel="noreferrer"
-                href={`${publicMapUrl}?public_key=${selected.publicKey}&delete=1`}>Open official removal request</a>}
-            </div>
-          </div>}
-          <div className="map-filters">
-            <label>Search name or key
-              <input type="search" value={search} onChange={(event) => {
-                setSearch(event.currentTarget.value)
-                setResultPage(0)
-              }} />
-            </label>
-            <label><span id="map-role-label">Role</span>
-              <select value={role} aria-labelledby="map-role-label" onChange={(event) => {
-                const value = event.currentTarget.value
-                setRole(value === 'all' ? value : Number(value) as NodeRole)
-                setResultPage(0)
-              }}>
-                <option value="all">All roles</option>
-                {Object.entries(roles).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
-              </select>
-            </label>
-            <label className="map-check"><input type="checkbox" checked={favoritesOnly} onChange={(event) => {
-              setFavoritesOnly(event.currentTarget.checked)
-              setResultPage(0)
-            }} /> Favorites only</label>
-          </div>
-          <p className="map-help">{filtered.length.toLocaleString()} matching nodes</p>
-          {filtered.length > 0 && <>
-            <ul className="map-node-list">
-              {filtered.slice(page * pageSize, (page + 1) * pageSize).map((node) => (
-                <li key={node.publicKey}>
-                  <button type="button" aria-pressed={selection === node.publicKey} onClick={() => chooseNode(node)}>
-                    <span>{node.name}</span>
-                    <small>{roles[node.role]}{node.favorite ? ' · Favorite' : ''}{mapPosition(node.position) ? '' : ' · Unmapped'}</small>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {filtered.length > pageSize && <div className="map-actions">
-              <button type="button" disabled={page === 0} onClick={() => setResultPage(page - 1)}>Previous</button>
-              <span>{page + 1} of {Math.ceil(filtered.length / pageSize)}</span>
-              <button type="button" disabled={(page + 1) * pageSize >= filtered.length}
-                onClick={() => setResultPage(page + 1)}>Next</button>
+          {displayPath ? (
+            <section className="map-node-detail"
+              aria-label={displayPath.connect === false ? 'Displayed map points' : 'Displayed route'}>
+              <h3>{displayPath.title}</h3>
+              {displayPath.description && <p>{displayPath.description}</p>}
+              <ol>{displayPath.points.map(({ label, position }, index) => <li key={index}>
+                {label}{!mapPosition(position) && ' · Position unavailable'}
+              </li>)}</ol>
+              {clearPath && <button type="button" onClick={clearPath}>
+                {displayPath.connect === false ? 'Clear displayed points' : 'Clear displayed path'}
+              </button>}
+            </section>
+          ) : <>
+            <h3>Nodes</h3>
+            {traceSelection.length > 0 && changeTraceSelection && <section className="map-node-detail" aria-label="Selected trace repeaters">
+              <h4>Selected trace repeaters</h4>
+              <ol>{traceSelection.map((node, index) => <li key={index}>{node.name}</li>)}</ol>
+              <div className="map-actions">
+                {reviewTrace && <button type="button" onClick={reviewTrace}>Review map trace</button>}
+                <button type="button" onClick={() => changeTraceSelection(traceSelection.slice(0, -1))}>Remove last repeater</button>
+                <button type="button" onClick={() => changeTraceSelection([])}>Clear trace selection</button>
+              </div>
+            </section>}
+            {selected && <div className="map-node-detail">
+              <h4>{selected.name}</h4>
+              <p>{roles[selected.role]} · {sourceTitles[selected.source]}</p>
+              {savedContactKeys?.has(selected.publicKey) && onOpenContact && <button type="button" className="map-primary"
+                onClick={() => onOpenContact(selected.publicKey)}>Open contact</button>}
+              <details>
+                <summary>Node details</summary>
+                <code>{selected.publicKey}</code>
+                <p>{mapPosition(selected.position) ? formatPosition(selected.position)
+                  : selected.position ? 'Outside supported map latitude' : 'No coordinates available'}</p>
+                {mapPosition(selected.position) && self && (
+                  <p>{(distanceBetween(self, selected.position) / 1_000).toFixed(1)} km from my location</p>
+                )}
+              </details>
+              <div className="map-actions">
+                <button type="button" onClick={() => toggleFavorite(selected)}>
+                  {selected.favorite ? 'Remove favorite' : 'Add favorite'}
+                </button>
+                {onSharePosition && mapPosition(selected.position) && <button type="button"
+                  onClick={() => onSharePosition(selected.position!)}>Use location in Chats</button>}
+                {selected.role === 2 && mapPosition(selected.position) && <>
+                  {changeTraceSelection && <button type="button" disabled={traceSelection.length >= 63}
+                    onClick={() => changeTraceSelection([...traceSelection, selected])}>Add repeater to trace</button>}
+                  <button type="button" onClick={() => putCoordinate('start', selected.position!)}>Use as start</button>
+                  <button type="button" onClick={() => putCoordinate('end', selected.position!)}>Use as end</button>
+                </>}
+                {selected.source === 'public' && <a target="_blank" rel="noreferrer"
+                  href={`${publicMapUrl}?public_key=${selected.publicKey}&delete=1`}>Open official removal request</a>}
+              </div>
             </div>}
+            <div className="map-filters">
+              <label>Search name or key
+                <input type="search" value={search} onChange={(event) => {
+                  setSearch(event.currentTarget.value)
+                  setResultPage(0)
+                }} />
+              </label>
+              <label><span id="map-role-label">Role</span>
+                <select value={role} aria-labelledby="map-role-label" onChange={(event) => {
+                  const value = event.currentTarget.value
+                  setRole(value === 'all' ? value : Number(value) as NodeRole)
+                  setResultPage(0)
+                }}>
+                  <option value="all">All roles</option>
+                  {Object.entries(roles).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+                </select>
+              </label>
+              <label className="map-check"><input type="checkbox" checked={favoritesOnly} onChange={(event) => {
+                setFavoritesOnly(event.currentTarget.checked)
+                setResultPage(0)
+              }} /> Favorites only</label>
+            </div>
+            <p className="map-help">{filtered.length.toLocaleString()} matching nodes</p>
+            {filtered.length > 0 && <>
+              <ul className="map-node-list">
+                {filtered.slice(page * pageSize, (page + 1) * pageSize).map((node) => (
+                  <li key={node.publicKey}>
+                    <button type="button" aria-pressed={selection === node.publicKey} onClick={() => chooseNode(node)}>
+                      <span>{node.name}</span>
+                      <small>{roles[node.role]}{node.favorite ? ' · Favorite' : ''}{mapPosition(node.position) ? '' : ' · Unmapped'}</small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {filtered.length > pageSize && <div className="map-actions">
+                <button type="button" disabled={page === 0} onClick={() => setResultPage(page - 1)}>Previous</button>
+                <span>{page + 1} of {Math.ceil(filtered.length / pageSize)}</span>
+                <button type="button" disabled={(page + 1) * pageSize >= filtered.length}
+                  onClick={() => setResultPage(page + 1)}>Next</button>
+              </div>}
+            </>}
           </>}
         </div>
       </div>
-      <details className="map-data">
+      {!displayPath && <details className="map-data">
         <summary>Node data and public map</summary>
         <div className="map-toolbar">
           <label>Import local or discovered nodes
@@ -391,7 +409,7 @@ export default function MapWorkspace({
           <a href="https://github.com/meshcore-dev/MeshCore/blob/main/docs/faq.md#512-q-how-do-i-add-a-node-to-the-meshcore-map"
             target="_blank" rel="noreferrer">Official publishing and update instructions</a>
         </div>
-      </details>
+      </details>}
   </div>
   const terrainView = <TerrainTools
         key="terrain"
@@ -413,7 +431,7 @@ export default function MapWorkspace({
 
   return (
     <section className="map-workspace" id="map" aria-label="Map and terrain">
-      {showTerrain ? [terrainView, mapView] : [mapView, terrainView]}
+      {showTerrain && !displayPath ? [terrainView, mapView] : [mapView, !displayPath && terrainView]}
     </section>
   )
 }
