@@ -181,10 +181,11 @@ test('distinguishes loading, absent cache, and refresh failures for the selected
   }
 })
 
-test('renders clickable hop trails from cached contacts and discoveries even when disconnected', async () => {
+test('renders plain hop counts on chat rows and clickable repeater hops in PathDetails', async () => {
   const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
   try {
     const { ChatPanel } = await vite.ssrLoadModule(fileURLToPath(new URL('ChatPanel.tsx', import.meta.url)))
+    const { PathDetails } = await vite.ssrLoadModule(fileURLToPath(new URL('../paths/PathDetails.tsx', import.meta.url)))
     const key = 'ab'.repeat(32)
     const hilltopKey = 'a1' + '11'.repeat(31)
     const valleyKey = 'b2' + '22'.repeat(31)
@@ -214,8 +215,35 @@ test('renders clickable hop trails from cached contacts and discoveries even whe
       onPathMap: () => {},
       cacheSaving: false, active: true, preferences: { ...defaultPreferences, pathMetadata: true }, locale: 'en',
     }))
-    assert.match(html, /class="chat-path-button" title="Show route on map">2 hops · Hilltop → Valley<\/button>/)
-    assert.match(html, /class="chat-path-button" title="View path details">1 hop · f9<\/button>/)
+    assert.match(html, /<span>2 hops<\/span>/)
+    assert.match(html, /<span>1 hop<\/span>/)
+    assert.doesNotMatch(html, /chat-path-button|Show route on map|Hilltop|Valley|f9/)
+
+    const nodes = [
+      { publicKey: hilltopKey, name: 'Hilltop', position: { lat: 40.05, lon: -90.15 }, role: 2 },
+      { publicKey: valleyKey, name: 'Valley', position: { lat: 40.0, lon: -90.1 }, role: 2 },
+    ]
+    const detailHtml = renderToStaticMarkup(createElement(PathDetails, {
+      title: 'Message path',
+      hashes: ['a1', 'b2'],
+      width: 1,
+      nodes,
+      showSummary: false,
+      onMap: () => {},
+    }))
+    assert.doesNotMatch(detailHtml, /2 hops · 1-byte hashes/)
+    assert.match(detailHtml, /<button type="button" class="path-hop-link"><code>a1<\/code> · Hilltop<\/button>/)
+    assert.match(detailHtml, /<button type="button" class="path-hop-link"><code>b2<\/code> · Valley<\/button>/)
+
+    const summaryHtml = renderToStaticMarkup(createElement(PathDetails, {
+      title: 'Trace path',
+      hashes: ['f9'],
+      width: 1,
+      nodes,
+      onMap: () => {},
+    }))
+    assert.match(summaryHtml, /1 hop · 1-byte hashes/)
+    assert.doesNotMatch(summaryHtml, /path-hop-link/)
   } finally {
     await vite.close()
   }

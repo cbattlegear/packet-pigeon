@@ -14,13 +14,12 @@ import { routeLabel } from '../radio/rx-packet.ts'
 import { channelSender } from '../channels/senders.ts'
 import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
 import type { CachedRadio, DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
-import { mapPosition as validMapPosition, readCoordinates } from '../map/nodes.ts'
 import type { Coordinates } from '../map/nodes.ts'
 import { discoveryEntries, discoveryPathNodes } from '../discovery/model.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
 import { ShareModal } from '../sharing/ShareDialogs.tsx'
 import { contactShareLink } from '../sharing/meshcoreLinks.ts'
-import { buildMessageRoutePath, conversations, correlateChannelObservations, formatReceiptPathLabel, matchingChannelReceipts, messageDay, messageTimelineTime, messageVisibility, nodeMessageSender, oldestUnreadReceipt, receiptHopCount, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
+import { conversations, correlateChannelObservations, matchingChannelReceipts, messageDay, messageTimelineTime, messageVisibility, nodeMessageSender, oldestUnreadReceipt, receiptHopCount, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
 import type { Conversation } from './model.ts'
 import { ChatSearch } from './ChatSearch.tsx'
 import type { NamedRegion } from '../radio/channel-scope.ts'
@@ -86,18 +85,8 @@ type ChatDisplay = {
   nodeBusy: boolean
   regionNames: NamedRegion[] | null
   pathNodes: readonly PathNode[]
-  selfNode: { label: string; position: Coordinates } | null
   onPathMap?: (path: MapPath) => void
   mapPosition?: Coordinates | null
-}
-
-function connectedSelfNode(snapshot: CompanionSnapshot, radioKey: RadioKey | null): { label: string; position: Coordinates } | null {
-  if (!radioKey || !snapshot.device || radioKeyFromPublicKey(snapshot.device.publicKey) !== radioKey) return null
-  const prefs = snapshot.device.preferences
-  if (!prefs || (prefs.latitude === 0 && prefs.longitude === 0)) return null
-  const position = readCoordinates(prefs.latitude, prefs.longitude)
-  if (!validMapPosition(position)) return null
-  return { label: snapshot.device.name || 'This radio', position }
 }
 
 function radioDataPathNodes(data: RadioData | null | undefined): PathNode[] {
@@ -370,7 +359,6 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
               observationSource, canObserve: Boolean(live && canSync), regionNames,
               pathNodes: mergedChatPathNodes(data, messageStatus.key === radioKey ? messageStatus.data : null,
                 live, radioKey, pathNodes, mapPathNodes),
-              selfNode: connectedSelfNode(snapshot, radioKey),
               onPathMap,
             }} />
         </div>
@@ -466,7 +454,6 @@ export function ChannelConversation({ snapshot, messageSync, messageStatus, dire
           regionNames,
           pathNodes: mergedChatPathNodes(conversationData, messageStatus.key === radioKey ? messageStatus.data : null,
             live, radioKey, pathNodes, mapPathNodes),
-          selfNode: connectedSelfNode(snapshot, radioKey),
           onPathMap,
         }} />
     </div>
@@ -593,9 +580,7 @@ const noObservation = () => idleObservation
 
 function ConversationView({ conversation, discoveries, radioKey, options, direct, status, senderName, display, muted, searchTarget, syncControl }: ConversationProps) {
   const { active, preferences, read, formatTime, formatClock, formatDate, ownContact, contacts, channels, readChannelKey, mapPosition,
-    observationSource, canObserve, regionNames, pathNodes, selfNode, onPathMap, nodeSession, nodeReady, nodeBusy } = display
-  const routeFor = (message: StoredMessage) =>
-    buildMessageRoutePath(message, conversation.title, pathNodes, selfNode, Boolean(onPathMap))
+    observationSource, canObserve, regionNames, onPathMap, nodeSession, nodeReady, nodeBusy } = display
   const room = conversation.node?.type === 'room' ? conversation.node : undefined
   const roomCanPost = !room || canPostToRoom(nodeSession.getRemoteNodeAccess(radioKey, room.publicKey))
   const draft = direct.draft(radioKey, conversation.id)
@@ -880,12 +865,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
             aria-label={`Resend channel message: ${message.text.slice(0, 40)}`}
             onClick={() => run(() => void resend(message))}>Resend</button>
       )}
-      {preferences.pathMetadata && onPathMap && (() => {
-        const route = routeFor(message)
-        return route?.mappable
-          ? <button type="button" onClick={() => run(() => onPathMap(route.path))}>Show route on map</button>
-          : null
-      })()}
       <button type="button" onClick={() => run(() => setDetailId(message.id))}>Message details</button>
       {isChannel && <button type="button" disabled={message.channelOutgoing?.status === 'sending'}
         aria-label={`Delete channel message: ${message.text.slice(0, 40)}`} onClick={() => run(() => void remove(message))}>Delete</button>}
@@ -973,9 +952,8 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
             const channelSend = message.channelOutgoing
             const timelineTime = messageTimelineTime(message)
             const time = timestamp(timelineTime, formatClock, formatTime)
-            const pathLabel = preferences.pathMetadata && message.receipt
-              ? formatReceiptPathLabel(message.receipt, pathNodes) : null
-            const routeInfo = pathLabel !== null ? routeFor(message) : null
+            const hops = preferences.pathMetadata && message.receipt
+              ? receiptHopCount(message.receipt.pathLength) : null
             const day = messageDay(timelineTime)
             const previousDay = index ? messageDay(messageTimelineTime(shown[index - 1])) : undefined
             return (
@@ -986,7 +964,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                 {message.id === unreadBoundary.current && <li className="chat-divider chat-divider--unread">New messages</li>}
                 <li data-receipt-id={message.id} tabIndex={-1}
                   onContextMenu={(event) => {
-                    if ((event.target as Element).closest('button:not(.chat-path-button), a, input, select, textarea, summary')
+                    if ((event.target as Element).closest('button, a, input, select, textarea, summary')
                       || window.getSelection()?.isCollapsed === false) return
                     event.preventDefault()
                     setReactionAnchor(null)
@@ -1014,16 +992,9 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                     {message.receipt?.kind === 'channel-data' && <p>Channel data</p>}
                     {message.conversationId === 'unsupported' && <p>Unrecognized response</p>}
                     {!message.text && !message.receipt && !message.rawHex && <p>Empty message</p>}
-                    {(time || outgoing || pathLabel !== null) && <div className="chat-message-footer">
+                    {(time || outgoing || hops !== null) && <div className="chat-message-footer">
                       {time}
-                      {pathLabel !== null && (
-                        <button type="button" className="chat-path-button"
-                          title={routeInfo?.mappable ? 'Show route on map' : 'View path details'}
-                          onClick={() => {
-                            if (routeInfo?.mappable && onPathMap) onPathMap(routeInfo.path)
-                            else setDetailId(message.id)
-                          }}>{pathLabel}</button>
-                      )}
+                      {hops !== null && <span>{hops} {hops === 1 ? 'hop' : 'hops'}</span>}
                       {message.outgoing && <span className={message.outgoing.status === 'failed' ? 'chat-failed' : undefined}>
                         {deliveryLabel(message.outgoing)}
                       </span>}
@@ -1091,7 +1062,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
           onSend={(emoji) => direct.react(radioKey, activeReactionMessage.id, emoji, options)} />
       )}
       {active && detailMessage && <ShareModal title="Message details" close={() => setDetailId(null)}>
-        <MessageDetails message={detailMessage} conversationTitle={conversation.title}
+        <MessageDetails message={detailMessage}
           matches={channelMatches.get(detailMessage.id)}
           correlation={correlations.get(detailMessage.id)} display={display}
           onPathMap={onPathMap && ((path) => { setDetailId(null); onPathMap(path) })} />
@@ -1200,22 +1171,18 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   )
 }
 
-function MessageDetails({ message, conversationTitle, matches, correlation, display, onPathMap }: {
+function MessageDetails({ message, matches, correlation, display, onPathMap }: {
   message: StoredMessage
-  conversationTitle: string
   matches?: StoredMessage[]
   correlation?: { entries: CapturedChannelObservation[]; matchingMessages: number }
   display: ChatDisplay
   onPathMap?: ChatDisplay['onPathMap']
 }) {
-  const { formatTime, preferences, pathNodes, selfNode } = display
+  const { formatTime, preferences, pathNodes } = display
   const { receipt, rawHex, outgoing, channelOutgoing } = message
   const time = timestamp(message.timestamp, formatTime, formatTime)
   const receivedTime = timestamp(message.receivedAt ?? null, formatTime, formatTime)
   const scope = channelOutgoing?.scope
-  const routeInfo = preferences.pathMetadata && receipt
-    ? buildMessageRoutePath(message, conversationTitle, pathNodes, selfNode, Boolean(onPathMap))
-    : null
   return <div className="chat-message-details">
     {receivedTime ? <>
       <p>Received {receivedTime}</p>
@@ -1233,7 +1200,7 @@ function MessageDetails({ message, conversationTitle, matches, correlation, disp
       <ReceiptPath receipt={receipt} />
       {receipt.pathHashes?.length && receipt.hashWidth
         ? <PathDetails title="Message path" width={receipt.hashWidth} hashes={receipt.pathHashes}
-            nodes={pathNodes} mapRoute={routeInfo?.path} onMap={onPathMap} />
+            nodes={pathNodes} showSummary={false} onMap={onPathMap} />
         : (receiptHopCount(receipt.pathLength) ?? 0) > 0
           && <p className="chat-meta">Hop list unavailable (not included in radio receipt).</p>}
     </>}

@@ -26,7 +26,7 @@ function directWirePayload(destHash, srcHash, text) {
   return [destHash, srcHash, 0xaa, 0xbb, ...new Array(cipherLen).fill(0)]
 }
 
-test('incoming multi-hop messages display hop paths in Chats and Channels and open the route on the Map', async (t) => {
+test('incoming messages show plain hop counts in chat, clickable hops in Message details, and only path repeaters on the Map', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -64,6 +64,7 @@ test('incoming multi-hop messages display hop paths in Chats and Channels and op
     const contacts = [
       makeContact('Alice', 1, [0xcd, 0x01, 0x02, 0x03, 0x04, 0x05], 40.10, -90.20),
       makeContact('Hilltop', 2, [0xa1, 0x11], 40.05, -90.15),
+      makeContact('Unrelated Relay', 2, [0xe4, 0x44], 40.03, -90.12),
     ]
 
     const slot = new Uint8Array(50)
@@ -103,7 +104,7 @@ test('incoming multi-hop messages display hop paths in Chats and Channels and op
   await page.goto(`${baseUrl}#settings`)
   await page.getByLabel('Show message path details').check()
 
-  // Seed a cached discovery repeater ("Valley" 0xb2...) before connecting so Chats resolves both contact and discovery hops
+  // Seed a cached discovery repeater ("Valley" 0xb2...) before connecting so Message details resolves both contact and discovery hops
   await page.evaluate(async () => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -150,64 +151,102 @@ test('incoming multi-hop messages display hop paths in Chats and Channels and op
     window.emitRouteFixture([0x83])
   }, { dmDirectText, dmFloodText, dmWire, channelText, channelTs, channelWire })
 
-  // 1. Channel message in Chats displays correlated multi-hop trail, right-click menu, Message details, and Map route
+  // 1. Chat rows show plain `n hops` text with zero `.chat-path-button` elements and no `Show route on map` menu item
   await page.getByRole('button', { name: /Public/ }).click()
   const publicRegion = page.getByRole('region', { name: 'Conversation with Public' })
   await publicRegion.getByText('Channel route check', { exact: true }).waitFor()
-  const pathButton = publicRegion.getByRole('button', { name: '2 hops · Hilltop → Valley', exact: true })
-  await pathButton.waitFor()
-  assert.equal(await pathButton.getAttribute('title'), 'Show route on map')
+  assert.equal(await page.locator('.chat-path-button').count(), 0)
 
   const channelRow = publicRegion.locator('.chat-message').filter({ hasText: 'Channel route check' })
+  await channelRow.locator('.chat-message-footer').getByText('2 hops', { exact: true }).waitFor()
+  assert.equal(await channelRow.getByText(/Hilltop|Valley/).count(), 0)
+
   await channelRow.click({ button: 'right', position: { x: 20, y: 16 } })
   const contextMenu = page.getByRole('group', { name: 'Channel message context actions' })
-  await contextMenu.getByRole('button', { name: 'Show route on map', exact: true }).waitFor()
+  await contextMenu.getByRole('button', { name: 'Message details', exact: true }).waitFor()
+  assert.equal(await contextMenu.getByRole('button', { name: 'Show route on map', exact: true }).count(), 0)
   await contextMenu.getByRole('button', { name: 'Message details', exact: true }).click()
 
+  // 2. Message details shows no duplicate summary line and hops are directly clickable as inline links
   const detailsDialog = page.getByRole('dialog', { name: 'Message details' })
-  await detailsDialog.getByText('2 hops · 1-byte hashes', { exact: true }).waitFor()
+  await detailsDialog.getByText('2 path hops · 1-byte path hashes · SNR 5 dB', { exact: true }).waitFor()
+  assert.equal(await detailsDialog.getByText('2 hops · 1-byte hashes', { exact: true }).count(), 0)
+
   const detailHops = detailsDialog.getByRole('list', { name: 'Message path hops' })
-  await detailHops.getByText(/a1 · Hilltop/).waitFor()
-  await detailHops.getByText(/b2 · Valley/).waitFor()
-  await detailsDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const hilltopHop = detailHops.getByRole('button', { name: 'a1 · Hilltop', exact: true })
+  const valleyHop = detailHops.getByRole('button', { name: 'b2 · Valley', exact: true })
+  await hilltopHop.waitFor()
+  await valleyHop.waitFor()
+  const hopBorder = await hilltopHop.evaluate((element) => getComputedStyle(element).borderTopWidth)
+  assert.equal(hopBorder, '0px')
 
-  await pathButton.click()
+  // Clicking a hop directly (without clicking Show path on map) opens the repeater-only path map
+  await hilltopHop.click()
   await page.waitForFunction(() => window.location.hash === '#map')
-  const displayedRoute = page.getByRole('region', { name: 'Displayed route' })
-  await displayedRoute.getByRole('heading', { name: 'Message route · Public (Bob)', exact: true }).waitFor()
-  for (const label of ['Hilltop', 'Valley', 'Base Radio']) {
-    await displayedRoute.getByText(label, { exact: true }).waitFor()
-  }
-  await page.locator('.leaflet-overlay-pane path[stroke="#6047a6"][stroke-width="4"]').first().waitFor()
 
-  // 2. Direct DM maps endpoint-to-endpoint, while multi-hop receipts without hop hashes explain unavailability in Message details
+  // 3. Path map shows ONLY the repeaters used by the path and nothing else
+  const displayedRoute = page.getByRole('region', { name: 'Displayed route' })
+  await displayedRoute.getByRole('heading', { name: 'Message path', exact: true }).waitFor()
+  await displayedRoute.getByText('Hilltop', { exact: true }).waitFor()
+  await displayedRoute.getByText('Valley', { exact: true }).waitFor()
+  assert.equal(await displayedRoute.getByText('Base Radio', { exact: true }).count(), 0)
+  assert.equal(await displayedRoute.getByText('Alice', { exact: true }).count(), 0)
+  assert.equal(await displayedRoute.getByText('Unrelated Relay', { exact: true }).count(), 0)
+
+  await page.locator('.leaflet-overlay-pane path[stroke="#6047a6"][stroke-width="4"]').first().waitFor()
+  assert.equal(await page.locator('.leaflet-overlay-pane path[stroke="#6047a6"][stroke-width="3"]').count(), 2)
+  await page.locator('.path-hop-tooltip', { hasText: '1. Hilltop' }).waitFor()
+  await page.locator('.path-hop-tooltip', { hasText: '2. Valley' }).waitFor()
+
+  // No unrelated node pins, clusters, self pin, or node sidebar controls appear on the path map
+  assert.equal(await page.locator('.node-pin').count(), 0)
+  assert.equal(await page.locator('.node-cluster').count(), 0)
+  assert.equal(await page.locator('.self-pin').count(), 0)
+  assert.equal(await page.locator('.map-node-list').count(), 0)
+  assert.equal(await page.getByRole('combobox', { name: 'Node source' }).count(), 0)
+
+  await page.getByRole('button', { name: 'Fit points', exact: true }).click()
+  assert.equal(await page.locator('.node-pin').count(), 0)
+
+  // Clearing the displayed path restores the full node map
+  await displayedRoute.getByRole('button', { name: 'Clear displayed path', exact: true }).click()
+  await page.locator('.map-node-list').waitFor()
+  await page.locator('.node-pin').first().waitFor()
+  assert.equal(await page.locator('.path-hop-tooltip').count(), 0)
+
+  // 4. Direct and flood DM rows show plain hop text (when present) and keep details strictly in Message details
   await page.getByRole('link', { name: 'Chats' }).click()
   await page.getByRole('button', { name: /Alice/ }).click()
   const aliceRegion = page.getByRole('region', { name: 'Conversation with Alice' })
   await aliceRegion.getByText(dmFloodText, { exact: true }).waitFor()
+  assert.equal(await aliceRegion.locator('.chat-path-button').count(), 0)
 
   const floodDmRow = aliceRegion.locator('.chat-message').filter({ hasText: dmFloodText })
-  const floodDmButton = floodDmRow.getByRole('button', { name: '2 hops', exact: true })
-  assert.equal(await floodDmButton.getAttribute('title'), 'View path details')
-  await floodDmButton.click()
+  await floodDmRow.locator('.chat-message-footer').getByText('2 hops', { exact: true }).waitFor()
+  await floodDmRow.click({ button: 'right', position: { x: 20, y: 16 } })
+  const dmMenu = page.getByRole('group', { name: 'Message actions' })
+  assert.equal(await dmMenu.getByRole('button', { name: 'Show route on map', exact: true }).count(), 0)
+  await dmMenu.getByRole('button', { name: 'Message details', exact: true }).click()
   await detailsDialog.getByText('Hop list unavailable (not included in radio receipt).', { exact: true }).waitFor()
   await detailsDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   const directDmRow = aliceRegion.locator('.chat-message').filter({ hasText: dmDirectText })
-  const directDmButton = directDmRow.getByRole('button', { name: 'Direct', exact: true })
-  assert.equal(await directDmButton.getAttribute('title'), 'Show route on map')
-  await directDmButton.click()
-  await page.waitForFunction(() => window.location.hash === '#map')
-  await displayedRoute.getByRole('heading', { name: 'Message route · Alice', exact: true }).waitFor()
-  for (const label of ['Alice', 'Base Radio']) {
-    await displayedRoute.getByText(label, { exact: true }).waitFor()
-  }
+  assert.equal(await directDmRow.locator('.chat-path-button').count(), 0)
+  assert.equal(await directDmRow.getByText(/Direct|hop/).count(), 0)
 
-  // 3. Channels view also maps correlated channel hop routes
+  // 5. Channels view also opens repeater-only path map on hop click, and Main navigation Map link resets to full map
   await page.getByRole('link', { name: 'Channels' }).click()
   await page.getByRole('button', { name: /Public/ }).first().click()
-  const channelPathButton = page.getByRole('button', { name: '2 hops · Hilltop → Valley', exact: true })
-  await channelPathButton.click()
+  const channelsRow = page.locator('.channels-section .chat-message').filter({ hasText: 'Channel route check' })
+  await channelsRow.click({ button: 'right', position: { x: 20, y: 16 } })
+  await page.getByRole('group', { name: 'Channel message context actions' })
+    .getByRole('button', { name: 'Message details', exact: true }).click()
+  await detailsDialog.getByRole('list', { name: 'Message path hops' })
+    .getByRole('button', { name: 'b2 · Valley', exact: true }).click()
   await page.waitForFunction(() => window.location.hash === '#map')
-  await displayedRoute.getByRole('heading', { name: 'Message route · Public (Bob)', exact: true }).waitFor()
+  await displayedRoute.getByRole('heading', { name: 'Message path', exact: true }).waitFor()
+  assert.equal(await page.locator('.node-pin').count(), 0)
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Map' }).click()
+  await page.locator('.map-node-list').waitFor()
 })
