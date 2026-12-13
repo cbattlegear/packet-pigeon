@@ -307,24 +307,43 @@ function App() {
     return () => { active = false }
   }, [])
 
+  const activateSection = useCallback((activeSection: Section) => {
+    setNavigation((previous) => {
+      const hasOpenedChats = previous.hasOpenedChats || activeSection === 'Chats' || activeSection === 'Channels'
+      const hasOpenedMap = previous.hasOpenedMap || isMapSection(activeSection)
+      const hasOpenedContacts = previous.hasOpenedContacts || activeSection === 'Contacts'
+      const hasOpenedDiscovery = previous.hasOpenedDiscovery || activeSection === 'Discovery'
+      const hasOpenedDiagnostics = previous.hasOpenedDiagnostics || activeSection === 'Diagnostics'
+      if (
+        previous.activeSection === activeSection
+        && previous.hasOpenedChats === hasOpenedChats
+        && previous.hasOpenedMap === hasOpenedMap
+        && previous.hasOpenedContacts === hasOpenedContacts
+        && previous.hasOpenedDiscovery === hasOpenedDiscovery
+        && previous.hasOpenedDiagnostics === hasOpenedDiagnostics
+      ) return previous
+      return {
+        activeSection,
+        hasOpenedChats,
+        hasOpenedMap,
+        hasOpenedContacts,
+        hasOpenedDiscovery,
+        hasOpenedDiagnostics,
+      }
+    })
+  }, [])
+
   useEffect(() => {
     const updateSection = () => {
       const activeSection = sectionFromHash()
       setShareDialog(null)
       setSetupError('')
       if (activeSection !== 'Map') setDisplayPath(null)
-      setNavigation((previous) => ({
-        activeSection,
-        hasOpenedChats: previous.hasOpenedChats || activeSection === 'Chats' || activeSection === 'Channels',
-        hasOpenedMap: previous.hasOpenedMap || isMapSection(activeSection),
-        hasOpenedContacts: previous.hasOpenedContacts || activeSection === 'Contacts',
-        hasOpenedDiscovery: previous.hasOpenedDiscovery || activeSection === 'Discovery',
-        hasOpenedDiagnostics: previous.hasOpenedDiagnostics || activeSection === 'Diagnostics',
-      }))
+      activateSection(activeSection)
     }
     window.addEventListener('hashchange', updateSection)
     return () => window.removeEventListener('hashchange', updateSection)
-  }, [])
+  }, [activateSection])
 
   useEffect(() => {
     if (snapshot.device?.publicKey) void messageSync.load(snapshot.device.publicKey)
@@ -355,8 +374,17 @@ function App() {
   }, [])
 
   function showPathOnMap(path: MapPath) {
+    setShareDialog(null)
+    setSetupError('')
     setContactFocus(null)
-    setDisplayPath(path)
+    setDisplayPath({
+      ...path,
+      points: path.points.map((entry) => ({
+        ...entry,
+        position: entry.position ? { ...entry.position } : null,
+      })),
+    })
+    activateSection('Map')
     window.location.hash = 'map'
   }
 
@@ -528,8 +556,11 @@ function App() {
               mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
               discoveredHops={discovery.data ? discoveredHops : undefined} discoveredRadio={discovery.key}
               onMap={(position, terrain) => {
+                setShareDialog(null)
+                setSetupError('')
                 setDisplayPath(null)
-                setContactFocus({ position, terrain })
+                setContactFocus({ position: { ...position }, terrain })
+                activateSection(terrain ? 'Tools' : 'Map')
                 window.location.hash = terrain ? 'tools' : 'map'
               }} />
           </div>
@@ -544,8 +575,11 @@ function App() {
                 mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
                 pending={cacheStatus.pending}
                 session={session} openMap={() => {
+                  setShareDialog(null)
+                  setSetupError('')
                   setDisplayPath(null)
                   setDiscoveryMapRequest((value) => value + 1)
+                  activateSection('Map')
                   window.location.hash = 'map'
                 }} />
             </div>

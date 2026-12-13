@@ -34,29 +34,72 @@ type MapCanvasProps = {
 
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
 
+function routeFitPadding(width: number, height: number) {
+  const padX = Math.min(84, Math.max(24, Math.floor(width * 0.22)), Math.floor(width * 0.35))
+  const padTop = Math.min(56, Math.max(24, Math.floor(height * 0.2)), Math.floor(height * 0.35))
+  const padBottom = Math.min(36, Math.max(24, Math.floor(height * 0.15)), Math.floor(height * 0.3))
+  return {
+    paddingTopLeft: [padX, padTop] as [number, number],
+    paddingBottomRight: [padX, padBottom] as [number, number],
+  }
+}
+
+function applyMapFocus(
+  map: LeafletMap,
+  viewport: HTMLDivElement,
+  target: Coordinates | readonly Coordinates[] | null,
+  pathOnly: boolean,
+): boolean {
+  if (!target) return true
+  const width = viewport.clientWidth
+  const height = viewport.clientHeight
+  if (width <= 0 || height <= 0) return false
+  map.invalidateSize({ pan: false })
+  if ('lat' in target) {
+    if (mapPosition(target)) map.setView(point(target), Math.max(map.getZoom(), 11), { animate: false })
+    return true
+  }
+  const bounds = latLngBounds(target.filter(mapPosition).map(point))
+  if (bounds.isValid()) {
+    map.fitBounds(bounds, pathOnly
+      ? { animate: false, maxZoom: 16, ...routeFitPadding(width, height) }
+      : { animate: false, maxZoom: 16, padding: [24, 24] })
+  }
+  return true
+}
+
 export function MapCanvas({
   nodes, selectedKey, self, focus, picking, profile, layers, displayPath, pathOnly = false, onSelect, onPick, tileRetry, onTileProblem,
 }: MapCanvasProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
   const tileLayerRef = useRef<TileLayer | null>(null)
+  const pendingFocusRef = useRef<Coordinates | readonly Coordinates[] | null>(focus)
+  const pathOnlyRef = useRef(pathOnly)
 
   useEffect(() => {
     if (!container.current) return
+    const viewport = container.current
     const limits = latLngBounds([-mercatorLatitude, -180], [mercatorLatitude, 180])
-    const map = createMap(container.current, {
+    const map = createMap(viewport, {
       center: [28, 0], zoom: 2, minZoom: mapMinZoom, maxZoom: mapMaxZoom,
       maxBounds: limits, maxBoundsViscosity: 1, scrollWheelZoom: false, trackResize: false,
     })
     mapRef.current = map
     control.scale({ imperial: false }).addTo(map)
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width && entry.contentRect.height) map.invalidateSize({ pan: false })
+    const observer = new ResizeObserver(() => {
+      if (!viewport.clientWidth || !viewport.clientHeight) return
+      if (pendingFocusRef.current) {
+        if (applyMapFocus(map, viewport, pendingFocusRef.current, pathOnlyRef.current)) {
+          pendingFocusRef.current = null
+        }
+      } else {
+        map.invalidateSize({ pan: false })
+      }
     })
-    observer.observe(container.current)
+    observer.observe(viewport)
     let wheelDelta = 0
     let lastWheelAt = 0
-    const viewport = container.current
     function zoomWithWheel(event: WheelEvent) {
       if (!event.deltaY || !shouldHandleMapWheel(event.target, viewport)) return
       const elapsed = event.timeStamp - lastWheelAt
@@ -92,16 +135,16 @@ export function MapCanvas({
   }, [])
 
   useEffect(() => {
+    pathOnlyRef.current = pathOnly
+  }, [pathOnly])
+
+  useEffect(() => {
+    pendingFocusRef.current = focus
     const map = mapRef.current
-    if (!map || !focus) return
-    if ('lat' in focus) {
-      if (mapPosition(focus)) map.setView(point(focus), Math.max(map.getZoom(), 11), { animate: false })
-    } else {
-      const bounds = latLngBounds(focus.filter(mapPosition).map(point))
-      if (bounds.isValid()) {
-        map.invalidateSize({ pan: false })
-        map.fitBounds(bounds, { animate: false, maxZoom: 16, padding: [24, 24] })
-      }
+    const viewport = container.current
+    if (!map || !viewport || !focus) return
+    if (applyMapFocus(map, viewport, focus, pathOnlyRef.current)) {
+      pendingFocusRef.current = null
     }
   }, [focus])
 
