@@ -7,8 +7,8 @@ import { createServer } from 'vite'
 
 const tileImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64')
 
-async function assertRouteFitsMap(page, expectedTooltips) {
-  await page.waitForFunction((labels) => {
+async function assertRouteFitsMap(page, expectedTooltips, { minZoom = 10 } = {}) {
+  await page.waitForFunction(({ labels, minTileZoom }) => {
     const map = document.querySelector('.node-map')
     if (!map || document.querySelector('.leaflet-zoom-anim')) return false
     const frame = map.getBoundingClientRect()
@@ -18,7 +18,7 @@ async function assertRouteFitsMap(page, expectedTooltips) {
     const zoomedTiles = tiles.filter((tile) => {
       if (!tile.src || tile.naturalWidth === 0) return false
       const match = /^\/(\d+)\//.exec(new URL(tile.src).pathname)
-      return match && Number(match[1]) >= 10
+      return match && Number(match[1]) >= minTileZoom
     })
     if (zoomedTiles.length === 0) return false
 
@@ -50,7 +50,7 @@ async function assertRouteFitsMap(page, expectedTooltips) {
       }
     }
     return true
-  }, expectedTooltips)
+  }, { labels: expectedTooltips, minTileZoom: minZoom })
 }
 
 function encryptChannelText(secretHex, senderTimestamp, text) {
@@ -341,7 +341,9 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
   }))
 
   const secretHex = '8b3387e9c5cdea6ac9e5edbaa115cd72'
-  await page.addInitScript(({ secretHex }) => {
+  const wideWestName = 'W'.repeat(31)
+  const wideEastName = 'M'.repeat(31)
+  await page.addInitScript(({ secretHex, wideWestName, wideEastName }) => {
     const encode = new TextEncoder()
     const capability = new Uint8Array(82)
     capability.set([13, 14, 40, 1])
@@ -369,6 +371,8 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
     const contacts = [
       makeContact('Hilltop', 2, [0xa1, 0x11], 40.05, -90.15),
       makeContact('Valley', 2, [0xb2, 0x22], 40.00, -90.10),
+      makeContact(wideWestName, 2, [0xc3, 0x33], 40.00, -90.44),
+      makeContact(wideEastName, 2, [0xd4, 0x44], 40.00, -90.00),
     ]
 
     const slot = new Uint8Array(50)
@@ -402,7 +406,7 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
       async close() {},
     })
     Object.defineProperty(navigator, 'serial', { value: { async requestPort() { return port } } })
-  }, { secretHex })
+  }, { secretHex, wideWestName, wideEastName })
 
   const baseUrl = server.resolvedUrls.local[0]
   await page.goto(`${baseUrl}#settings`)
@@ -432,16 +436,21 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
   const oneHopText = 'Dan: Single hop route'
   const oneHopTs = twoHopTs + 2
   const oneHopWire = encryptChannelText(secretHex, oneHopTs, oneHopText)
+  const wideHopText = 'Eve: Wide label route'
+  const wideHopTs = twoHopTs + 4
+  const wideHopWire = encryptChannelText(secretHex, wideHopTs, wideHopText)
 
-  await page.evaluate(({ twoHopText, twoHopTs, twoHopWire, oneHopText, oneHopTs, oneHopWire }) => {
+  await page.evaluate(({ twoHopText, twoHopTs, twoHopWire, oneHopText, oneHopTs, oneHopWire, wideHopText, wideHopTs, wideHopWire }) => {
     const encode = new TextEncoder()
     const tsBytes = (ts) => [ts & 255, (ts >> 8) & 255, (ts >> 16) & 255, ts >>> 24]
     window.emitRouteFixture([0x88, 20, 195, 0x15, 2, 0xa1, 0xb2, ...twoHopWire])
     window.emitRouteFixture([0x88, 18, 196, 0x15, 1, 0xa1, ...oneHopWire])
+    window.emitRouteFixture([0x88, 19, 197, 0x15, 2, 0xc3, 0xd4, ...wideHopWire])
     window.queueRouteReceipt([17, 20, 0, 0, 0, 2, 0, ...tsBytes(twoHopTs), ...encode.encode(twoHopText)])
     window.queueRouteReceipt([17, 18, 0, 0, 0, 1, 0, ...tsBytes(oneHopTs), ...encode.encode(oneHopText)])
+    window.queueRouteReceipt([17, 19, 0, 0, 0, 2, 0, ...tsBytes(wideHopTs), ...encode.encode(wideHopText)])
     window.emitRouteFixture([0x83])
-  }, { twoHopText, twoHopTs, twoHopWire, oneHopText, oneHopTs, oneHopWire })
+  }, { twoHopText, twoHopTs, twoHopWire, oneHopText, oneHopTs, oneHopWire, wideHopText, wideHopTs, wideHopWire })
 
   await page.getByRole('button', { name: /Public/ }).click()
   const publicRegion = page.getByRole('region', { name: 'Conversation with Public' })
@@ -492,4 +501,17 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
     .getByRole('button', { name: 'a1 · Hilltop', exact: true }).click()
   await page.waitForFunction(() => window.location.hash === '#map')
   await assertRouteFitsMap(page, ['1. Hilltop'])
+
+  // Verify wide 31-character repeater names ~0.44° apart fit completely inside a ~500px map without clipping
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Chats' }).click()
+  await page.setViewportSize({ width: 500, height: 800 })
+  const wideHopRow = publicRegion.locator('.chat-message').filter({ hasText: 'Wide label route' })
+  await wideHopRow.scrollIntoViewIfNeeded()
+  await wideHopRow.click({ button: 'right', position: { x: 20, y: 16 } })
+  await contextMenu.getByRole('button', { name: 'Message details', exact: true }).click()
+  await detailsDialog.getByRole('button', { name: 'Show path on map', exact: true }).click()
+  await page.waitForFunction(() => window.location.hash === '#map')
+  const narrowMapBox = await mapRegion.boundingBox()
+  assert.ok(narrowMapBox && narrowMapBox.width <= 500, `Expected <=500px map width, got ${narrowMapBox?.width}`)
+  await assertRouteFitsMap(page, [`1. ${wideWestName}`, `2. ${wideEastName}`], { minZoom: 8 })
 })

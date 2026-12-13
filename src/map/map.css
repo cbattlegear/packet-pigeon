@@ -153,6 +153,8 @@
 }
 .node-map .leaflet-tooltip-right.map-pin-label::before { border-right-color: var(--accent); }
 .node-map .leaflet-tooltip.path-hop-tooltip {
+  width: max-content;
+  max-width: var(--path-tooltip-max, 180px);
   padding: 2px 7px;
   border-color: #6047a6;
   border-radius: 5px;
@@ -161,6 +163,10 @@
   color: var(--ink);
   font-size: 0.78rem;
   font-weight: 650;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 .node-map .leaflet-tooltip-top.path-hop-tooltip::before { border-top-color: #6047a6; }
 
