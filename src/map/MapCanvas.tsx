@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import {
   circleMarker, control, divIcon, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer,
 } from 'leaflet'
-import type { LatLngExpression, LeafletMouseEvent, Map as LeafletMap, TileEvent, TileLayer } from 'leaflet'
+import type { CircleMarker, LatLngExpression, LeafletMouseEvent, Map as LeafletMap, TileEvent, TileLayer } from 'leaflet'
 import { mapPosition, mercatorLatitude } from './nodes.ts'
 import type { Coordinates, MapNode } from './nodes.ts'
 import { coverageSamples } from './terrain.ts'
@@ -34,29 +34,106 @@ type MapCanvasProps = {
 
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
 
+function pathTooltipMaxWidth(width: number) {
+  return Math.min(200, Math.max(Math.min(96, Math.floor(width * 0.6)), Math.floor(width * 0.34)))
+}
+
+function syncPathTooltipMaxWidth(viewport: HTMLDivElement) {
+  if (viewport.clientWidth > 0) {
+    viewport.style.setProperty('--path-tooltip-max', `${pathTooltipMaxWidth(viewport.clientWidth)}px`)
+  }
+}
+
+function refreshPathTooltips(pins: readonly CircleMarker[]) {
+  for (const pin of pins) pin.getTooltip()?.update()
+}
+
+function routeFitPadding(viewport: HTMLDivElement, width: number, height: number) {
+  const maxAllowedWidth = pathTooltipMaxWidth(width)
+  let widestTooltip = 0
+  let tallestTooltip = 0
+  for (const element of viewport.querySelectorAll<HTMLElement>('.path-hop-tooltip')) {
+    widestTooltip = Math.max(widestTooltip, element.offsetWidth, Math.ceil(element.getBoundingClientRect().width))
+    tallestTooltip = Math.max(tallestTooltip, element.offsetHeight, Math.ceil(element.getBoundingClientRect().height))
+  }
+  const effectiveWidth = widestTooltip || maxAllowedWidth
+  const effectiveHeight = tallestTooltip || 28
+  const maxPadX = Math.max(24, Math.floor(width * 0.42))
+  const maxPadTop = Math.max(24, Math.floor(height * 0.42))
+  const maxPadBottom = Math.max(24, Math.floor(height * 0.3))
+  const padX = Math.min(maxPadX, Math.max(24, Math.ceil(effectiveWidth / 2) + 12))
+  const padTop = Math.min(maxPadTop, Math.max(36, effectiveHeight + 16))
+  const padBottom = Math.min(maxPadBottom, Math.max(24, Math.floor(height * 0.12)))
+  return {
+    paddingTopLeft: [padX, padTop] as [number, number],
+    paddingBottomRight: [padX, padBottom] as [number, number],
+  }
+}
+
+function applyMapFocus(
+  map: LeafletMap,
+  viewport: HTMLDivElement,
+  target: Coordinates | readonly Coordinates[] | null,
+  pathOnly: boolean,
+  pathPins: readonly CircleMarker[],
+): boolean {
+  if (!target) return true
+  const width = viewport.clientWidth
+  const height = viewport.clientHeight
+  if (width <= 0 || height <= 0) return false
+  syncPathTooltipMaxWidth(viewport)
+  map.invalidateSize({ pan: false })
+  if ('lat' in target) {
+    if (mapPosition(target)) map.setView(point(target), Math.max(map.getZoom(), 11), { animate: false })
+    refreshPathTooltips(pathPins)
+    return true
+  }
+  const bounds = latLngBounds(target.filter(mapPosition).map(point))
+  if (bounds.isValid()) {
+    map.fitBounds(bounds, pathOnly
+      ? { animate: false, maxZoom: 16, ...routeFitPadding(viewport, width, height) }
+      : { animate: false, maxZoom: 16, padding: [24, 24] })
+  }
+  refreshPathTooltips(pathPins)
+  return true
+}
+
 export function MapCanvas({
   nodes, selectedKey, self, focus, picking, profile, layers, displayPath, pathOnly = false, onSelect, onPick, tileRetry, onTileProblem,
 }: MapCanvasProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
   const tileLayerRef = useRef<TileLayer | null>(null)
+  const pendingFocusRef = useRef<Coordinates | readonly Coordinates[] | null>(focus)
+  const pathOnlyRef = useRef(pathOnly)
+  const pathPinsRef = useRef<CircleMarker[]>([])
 
   useEffect(() => {
     if (!container.current) return
+    const viewport = container.current
+    syncPathTooltipMaxWidth(viewport)
     const limits = latLngBounds([-mercatorLatitude, -180], [mercatorLatitude, 180])
-    const map = createMap(container.current, {
+    const map = createMap(viewport, {
       center: [28, 0], zoom: 2, minZoom: mapMinZoom, maxZoom: mapMaxZoom,
       maxBounds: limits, maxBoundsViscosity: 1, scrollWheelZoom: false, trackResize: false,
     })
     mapRef.current = map
     control.scale({ imperial: false }).addTo(map)
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width && entry.contentRect.height) map.invalidateSize({ pan: false })
+    const observer = new ResizeObserver(() => {
+      if (!viewport.clientWidth || !viewport.clientHeight) return
+      syncPathTooltipMaxWidth(viewport)
+      if (pendingFocusRef.current) {
+        if (applyMapFocus(map, viewport, pendingFocusRef.current, pathOnlyRef.current, pathPinsRef.current)) {
+          pendingFocusRef.current = null
+        }
+      } else {
+        map.invalidateSize({ pan: false })
+        refreshPathTooltips(pathPinsRef.current)
+      }
     })
-    observer.observe(container.current)
+    observer.observe(viewport)
     let wheelDelta = 0
     let lastWheelAt = 0
-    const viewport = container.current
     function zoomWithWheel(event: WheelEvent) {
       if (!event.deltaY || !shouldHandleMapWheel(event.target, viewport)) return
       const elapsed = event.timeStamp - lastWheelAt
@@ -92,16 +169,51 @@ export function MapCanvas({
   }, [])
 
   useEffect(() => {
+    pathOnlyRef.current = pathOnly
+  }, [pathOnly])
+
+  useEffect(() => {
     const map = mapRef.current
-    if (!map || !focus) return
-    if ('lat' in focus) {
-      if (mapPosition(focus)) map.setView(point(focus), Math.max(map.getZoom(), 11), { animate: false })
-    } else {
-      const bounds = latLngBounds(focus.filter(mapPosition).map(point))
-      if (bounds.isValid()) {
-        map.invalidateSize({ pan: false })
-        map.fitBounds(bounds, { animate: false, maxZoom: 16, padding: [24, 24] })
+    if (!map || !displayPath) {
+      pathPinsRef.current = []
+      return
+    }
+    if (container.current) syncPathTooltipMaxWidth(container.current)
+    const overlay = layerGroup().addTo(map)
+    const valid = displayPath.points.map((entry) => ({ ...entry, position: mapPosition(entry.position) ? entry.position : null }))
+    for (const segment of mapSegments({ ...displayPath, points: valid })) {
+      polyline(segment.map(point), { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
+    }
+    const pins = valid.flatMap(({ label, position }, index) => {
+      if (!position) return []
+      const pin = circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
+      if (pathOnly && label) {
+        const tip = document.createElement('span')
+        tip.textContent = displayPath.connect === false ? label : `${index + 1}. ${label}`
+        pin.bindTooltip(tip, { permanent: true, direction: 'top', offset: [0, -8], className: 'path-hop-tooltip' })
       }
+      return [pin]
+    })
+    pathPinsRef.current = pins
+    return () => {
+      pathPinsRef.current = []
+      for (const pin of pins) {
+        const element = pin.getTooltip()?.getElement()
+        pin.unbindTooltip()
+        element?.remove()
+      }
+      overlay.clearLayers()
+      overlay.remove()
+    }
+  }, [displayPath, pathOnly])
+
+  useEffect(() => {
+    pendingFocusRef.current = focus
+    const map = mapRef.current
+    const viewport = container.current
+    if (!map || !viewport || !focus) return
+    if (applyMapFocus(map, viewport, focus, pathOnlyRef.current, pathPinsRef.current)) {
+      pendingFocusRef.current = null
     }
   }, [focus])
 
@@ -267,35 +379,6 @@ export function MapCanvas({
     }
     return () => { overlay.remove() }
   }, [profile, layers, pathOnly])
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map || !displayPath) return
-    const overlay = layerGroup().addTo(map)
-    const valid = displayPath.points.map((entry) => ({ ...entry, position: mapPosition(entry.position) ? entry.position : null }))
-    for (const segment of mapSegments({ ...displayPath, points: valid })) {
-      polyline(segment.map(point), { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
-    }
-    const pins = valid.flatMap(({ label, position }, index) => {
-      if (!position) return []
-      const pin = circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
-      if (pathOnly && label) {
-        const tip = document.createElement('span')
-        tip.textContent = displayPath.connect === false ? label : `${index + 1}. ${label}`
-        pin.bindTooltip(tip, { permanent: true, direction: 'top', offset: [0, -8], className: 'path-hop-tooltip' })
-      }
-      return [pin]
-    })
-    return () => {
-      for (const pin of pins) {
-        const element = pin.getTooltip()?.getElement()
-        pin.unbindTooltip()
-        element?.remove()
-      }
-      overlay.clearLayers()
-      overlay.remove()
-    }
-  }, [displayPath, pathOnly])
 
   return (
     <div
