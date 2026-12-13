@@ -154,6 +154,11 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.getByRole('banner').getByText('Connected', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Chats', exact: true }).click()
   const conversations = page.getByRole('navigation', { name: 'Conversations', exact: true })
+  const sensorChat = page.getByRole('region', { name: 'Conversation with Creek sensor' })
+  await page.getByLabel('New chat').selectOption({ label: 'Creek sensor' })
+  await sensorChat.waitFor()
+  assert.equal(await conversations.getByRole('button', { name: /Creek sensor/ }).count(), 0)
+  assert.equal(await sensorChat.getByLabel('Message', { exact: true }).count(), 0)
   await page.getByLabel('New chat').selectOption({ label: 'Study room' })
   const roomChat = page.getByRole('region', { name: 'Conversation with Study room' })
   const access = roomChat.getByRole('region', { name: 'Room access' })
@@ -173,7 +178,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.waitForFunction(() => window.nodeAlerts.some(({ title, body }) =>
     title === 'Packet Pigeon: Creek sensor' && body === 'High water at the creek'))
   await conversations.getByRole('button', { name: /Creek sensor/ }).click()
-  const sensorChat = page.getByRole('region', { name: 'Conversation with Creek sensor' })
   await sensorChat.getByText('High water at the creek', { exact: true }).waitFor()
   assert.equal(await sensorChat.getByLabel('Message', { exact: true }).count(), 0)
 

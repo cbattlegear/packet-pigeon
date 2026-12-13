@@ -491,7 +491,7 @@ type WorkspaceProps = {
 }
 
 function NewChat({ items, onChoose }: { items: Conversation[]; onChoose: (id: string) => void }) {
-  const destinations = items.filter((item) => item.recipient || item.channel)
+  const destinations = items.filter((item) => item.recipient || item.channel || item.node?.type === 'sensor')
   return <label className="chat-new" title="New chat">
     <span aria-hidden="true">+ New chat</span>
     <select aria-label="New chat" value="" disabled={!destinations.length} onChange={(event) => {

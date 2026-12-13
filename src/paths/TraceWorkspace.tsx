@@ -147,6 +147,7 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
         <div className="path-actions">
           <button type="submit" disabled={!ready || missing || !route.trim() || !audible || collisions.length > 0}>Send trace</button>
           <button type="button" onClick={() => {
+            if (source === 'map') setSource('saved')
             setPicked([])
             setText('')
             setAudibleFor(null)
