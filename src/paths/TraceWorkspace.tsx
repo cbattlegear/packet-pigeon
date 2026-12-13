@@ -23,7 +23,8 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
   const [width, setWidth] = useState<TraceHashWidth>(2)
   const [text, setText] = useState('')
   const [selectedRepeater, setSelectedRepeater] = useState('')
-  const [source, setSource] = useState<'manual' | 'map'>(mapRequest ? 'map' : 'manual')
+  const [picked, setPicked] = useState<string[]>([])
+  const [source, setSource] = useState<'saved' | 'manual' | 'map'>(mapRequest ? 'map' : 'saved')
   const [knownMapRequest, setKnownMapRequest] = useState(mapRequest)
   const [audibleFor, setAudibleFor] = useState<{ radioKey: string; route: string; width: TraceHashWidth } | null>(null)
   const [running, setRunning] = useState(false)
@@ -31,9 +32,12 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
   const [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
   const selectedWidth = contactPingWidth(firmware, width) || !snapshot.device ? width : 1
-  const route = source === 'map' ? mapSelection.map(({ publicKey }) => publicKey.slice(0, selectedWidth * 2)).join(',') : text
+  const keys = source === 'map' ? mapSelection.map((node) => node.publicKey) : picked
+  const route = source === 'manual' ? text : keys.map((key) => key.slice(0, selectedWidth * 2)).join(',')
   const candidates = [...nodes, ...mapSelection]
   const repeaters = [...new Map(candidates.filter(({ role }) => role === 2).map((node) => [node.publicKey, node])).values()]
+  const selectedNodes = picked.map((key) => repeaters.find((node) => node.publicKey === key))
+  const missing = source === 'saved' && selectedNodes.some((node) => !node)
   const ready = snapshot.phase === 'ready' && snapshot.device
   const audible = Boolean(ready && audibleFor?.radioKey === ready.publicKey &&
     audibleFor.route === route && audibleFor.width === selectedWidth)
@@ -53,7 +57,7 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!ready || !audible || running || collisions.length) return
+    if (!ready || missing || !audible || running || collisions.length) return
     setError('')
     setResult(null)
     setAudibleFor(null)
@@ -82,11 +86,13 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
         <legend>Trace route</legend>
         <label>Route source
           <select value={source} onChange={(event) => {
-            setSource(event.currentTarget.value === 'map' ? 'map' : 'manual')
+            const value = event.currentTarget.value
+            setSource(value === 'map' || value === 'manual' ? value : 'saved')
             setAudibleFor(null)
           }}>
-            <option value="manual">Manual entry</option>
+            <option value="saved">Known repeaters</option>
             <option value="map" disabled={!mapSelection.length}>Repeaters selected on map</option>
+            <option value="manual">Manual entry (advanced)</option>
           </select>
         </label>
         <label>Trace hash width
@@ -100,10 +106,18 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
         </label>
         {source === 'map' ? <ol aria-label="Map repeaters to trace">
           {mapSelection.map((node, index) => <li key={index}>{node.name} · <code>{node.publicKey.slice(0, selectedWidth * 2)}</code></li>)}
-        </ol> : <>
-          <label>Repeater hashes in order
-            <textarea rows={2} value={text} onChange={(event) => setText(event.currentTarget.value)} />
-          </label>
+        </ol> : source === 'saved' ? <>
+          {picked.length > 0 && <ol aria-label="Selected repeaters">
+            {selectedNodes.map((node, index) => <li key={index}>
+              {node?.name ?? 'Unavailable repeater'} · <code>{picked[index].slice(0, selectedWidth * 2)}</code>
+              {' '}<button type="button" aria-label={`Remove hop ${index + 1}`} onClick={() => {
+                setPicked(picked.filter((_, i) => i !== index))
+                setAudibleFor(null)
+              }}>Remove</button>
+            </li>)}
+          </ol>}
+          {missing && <p role="alert">Remove unavailable repeaters before tracing.</p>}
+          {!repeaters.length && <p>Choose repeaters on the map or use manual entry to enter hashes.</p>}
           <div className="path-actions">
             <label>Repeater to append to trace
               <select value={selectedRepeater} onChange={(event) => setSelectedRepeater(event.currentTarget.value)}>
@@ -113,12 +127,15 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
                 </option>)}
               </select>
             </label>
-            <button type="button" disabled={!selectedRepeater} onClick={() => {
-              setText((current) => [current.trim(), selectedRepeater.slice(0, selectedWidth * 2)].filter(Boolean).join(','))
+            <button type="button" disabled={!repeaters.some((node) => node.publicKey === selectedRepeater)} onClick={() => {
+              setPicked([...picked, selectedRepeater])
+              setAudibleFor(null)
               setSelectedRepeater('')
             }}>Append to trace</button>
           </div>
-        </>}
+        </> : <label>Repeater hashes in order
+            <textarea rows={2} value={text} onChange={(event) => setText(event.currentTarget.value)} />
+          </label>}
         {collisions.length > 0 && <p role="alert">These hashes match multiple known nodes or the connected radio:
           {' '}{collisions.map(({ hash }) => hash).join(', ')}. Choose wider hashes or a different route.</p>}
         <label className="trace-audible">
@@ -128,9 +145,10 @@ export function TraceWorkspace({ active, snapshot, session, nodes, mapSelection,
           I can hear the final repeater directly
         </label>
         <div className="path-actions">
-          <button type="submit" disabled={!ready || !route.trim() || !audible || collisions.length > 0}>Send trace</button>
+          <button type="submit" disabled={!ready || missing || !route.trim() || !audible || collisions.length > 0}>Send trace</button>
           <button type="button" onClick={() => {
-            setSource('manual')
+            if (source === 'map') setSource('saved')
+            setPicked([])
             setText('')
             setAudibleFor(null)
             setResult(null)

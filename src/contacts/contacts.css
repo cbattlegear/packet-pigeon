@@ -706,3 +706,19 @@
   .repeater-panel-meta span { display: block; }
   .repeater-panel-meta span + span::before { content: none; }
 }
+
+.repeater-navigation { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (min-width: 721px) {
+  .contact-workspace[data-hide-directory=true] { grid-template-columns: minmax(0, 1fr); }
+  .contact-workspace[data-hide-directory=true] .contact-directory { display: none; }
+}
+@media (max-width: 720px) { .repeater-navigation .directory-toggle { display: none; } }
+.neighbor-scroll { overflow-x: auto; margin-block: 12px; }
+.neighbor-scroll table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+.neighbor-scroll :is(th, td) { border-bottom: 1px solid var(--border); padding: 10px 8px; vertical-align: top; }
+.neighbor-scroll :is(th, small, p) { font-size: .8125rem; color: var(--muted); }
+.neighbor-scroll :is(small, code) { display: block; }
+.neighbor-scroll code { max-width: 18rem; overflow-wrap: anywhere; }
+.neighbor-scroll summary { cursor: pointer; color: var(--accent-text); }
+
+.repeater-command-feedback:not(:empty) { position: sticky; top: 0; z-index: 1; padding: 8px 12px; margin-bottom: 8px; background: var(--selection); font-size: .875rem; overflow-wrap: anywhere; }

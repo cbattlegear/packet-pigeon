@@ -36,6 +36,7 @@ type ContactsProps = {
   onMap: (position: Coordinates, terrain: boolean) => void
   onImport?: () => void
   onShare?: (link: string) => void
+  onMessage?: (key: RadioKey, contactKey: string) => void
   radioNavigation?: { key: RadioKey; sequence: number; contactKey?: string } | null
   onRadioNavigationHandled?: () => void
   onPathMap?: (path: MapPath) => void
@@ -80,7 +81,7 @@ function exportContacts(contacts: readonly ContactEntry[]) {
   setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, messageSyncing, messageSending, onMap, onImport, onShare,
+export function ContactsPanel({ onMessage, snapshot, session, messageSync, cacheSaving, messageSyncing, messageSending, onMap, onImport, onShare,
   radioNavigation, onRadioNavigationHandled, onPathMap, mapPathNodes, discoveredHops, discoveredRadio,
   messageStatus, active }: ContactsProps) {
   const live = snapshot.phase === 'ready' || snapshot.phase === 'syncing' ? snapshot.device : null
@@ -164,6 +165,7 @@ export function ContactsPanel({ snapshot, session, messageSync, cacheSaving, mes
   return (
         <ContactBrowser
           key={`${radioKey}:${contactTarget?.key === radioKey ? contactTarget.sequence : ''}`}
+          onMessage={onMessage}
           initialContactKey={contactTarget?.key === radioKey ? contactTarget.contactKey : undefined}
           radioKey={radioKey}
           radioContext={radioContext}
@@ -193,6 +195,7 @@ type BrowserProps = {
   cacheError: string | null
   retryCache: () => void
   onImport?: () => void
+  onMessage?: ContactsProps['onMessage']
   initialContactKey?: string
   entries: ContactEntry[]
   unreadByContact: ReadonlyMap<string, number>
@@ -209,7 +212,7 @@ type BrowserProps = {
   additionalPathNodes: readonly PathNode[]
 }
 
-function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImport, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, radioBusy, active, savePreference, onMap, onShare,
+function ContactBrowser({ onMessage, radioKey, radioContext, cacheError, retryCache, onImport, initialContactKey, entries, unreadByContact, session, messageSync, canWrite, firmware, radioBusy, active, savePreference, onMap, onShare,
   onPathMap, additionalPathNodes }: BrowserProps) {
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<NodeRole | 'all'>('all')
@@ -230,6 +233,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
   const picked = entries.filter((contact) => selected.has(contact.publicKey))
   const detail = entries.find((contact) => contact.publicKey === detailKey)
   const repeater = detail?.details?.type === 2 ? detail : null
+  const [directoryHidden, setDirectoryHidden] = useState(false)
   const managing = pane === 'repeater' && !!repeater
   const showDetail = pane !== 'directory' && !!detail
   const filtered = role !== 'all' || sort !== 'name' || favorites
@@ -336,7 +340,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
     requestAnimationFrame(() => searchField.current?.focus({ preventScroll: true }))
   }
 
-  return <div className="contact-workspace contact-workspace--split" data-detail={showDetail}>
+  return <div className="contact-workspace contact-workspace--split" data-detail={showDetail} data-hide-directory={managing && directoryHidden}>
     <aside className="contact-directory" aria-label="Contact directory">
       <header className="contact-directory-heading">
         <h1>Contacts</h1>
@@ -436,8 +440,11 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
           <ContactDetails key={detail.publicKey} contact={detail} busy={busy} canWrite={canWrite} location={location} locate={locate}
             onMap={onMap} onShare={onShare} copyKey={copyKey} edit={edit} remove={() => void remove([detail])}
             onBack={backToDirectory} headingRef={detailsHeading}
-            primaryAction={repeater && <button type="button" className="repeater-primary" ref={manageTrigger}
-              onClick={() => setPane('repeater')}>Manage repeater</button>}
+            primaryAction={repeater ? <button type="button" className="repeater-primary" ref={manageTrigger}
+              onClick={() => setPane('repeater')}>Manage repeater</button>
+              : onMessage && detail.details?.type === 1 && detail.publicKey !== radioKey &&
+                <button type="button" className="repeater-primary"
+                  onClick={() => onMessage(radioKey, detail.publicKey)}>Message</button>}
             radioControls={<>
               {(detail.details?.type === 3 || detail.details?.type === 4) && detail.publicKey !== radioKey &&
                 <Suspense fallback={null}>
@@ -454,6 +461,7 @@ function ContactBrowser({ radioKey, radioContext, cacheError, retryCache, onImpo
         </div>
         {repeater && <RepeaterManagement
           key={`${radioKey}:${repeater.publicKey}:${canWrite}:${repeater.details?.pathLength}:${repeater.details?.pathHex}`}
+          directoryHidden={directoryHidden} toggleDirectory={() => setDirectoryHidden(!directoryHidden)}
           active={active} open={managing} onBack={() => {
             setPane('details')
             requestAnimationFrame(() => manageTrigger.current?.focus({ preventScroll: true }))

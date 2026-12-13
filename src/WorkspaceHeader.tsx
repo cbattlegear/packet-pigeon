@@ -27,7 +27,12 @@ function WorkspaceMenu({ name, label, children, current = false }: {
   </details>
 }
 
-export function WorkspaceHeader({ section, connection, deviceLabel, connected, controls, onSelectSection }: {
+export function WorkspaceHeader({ section, connection, deviceLabel, connected, controls, onSelectSection, unread = 0,
+  alertsEnabled, onNotifications, capturing }: {
+  unread?: number
+  alertsEnabled?: boolean
+  onNotifications?: () => void
+  capturing?: boolean
   section: Section
   connection: string
   deviceLabel: string
@@ -37,18 +42,28 @@ export function WorkspaceHeader({ section, connection, deviceLabel, connected, c
 }) {
   const link = (destination: Section) => <a key={destination} href={`#${destination.toLowerCase()}`}
     onClick={() => onSelectSection?.(destination)}
-    aria-current={section === destination ? 'page' : undefined}>{destination}</a>
+    aria-current={section === destination ? 'page' : undefined}>{destination === 'Tools' ? 'Terrain & coverage' : destination}</a>
   return <header className="app-header">
     <a href="#chats" className="brand" onClick={() => onSelectSection?.('Chats')}>Packet Pigeon</a>
     <nav className="workspace-nav" aria-label="Main navigation">
       {primarySections.map(link)}
-      <WorkspaceMenu name="More" label={<>More <span className="menu-chevron" aria-hidden="true" /></>}
+      <WorkspaceMenu name="More" label={<>More {capturing && <span className="status-dot status-dot--connected" title="Packet capture active" />}<span className="menu-chevron" aria-hidden="true" /></>}
         current={secondarySections.some((item) => item === section)}>
+        {capturing && <p role="status">Packet capture active</p>}
         {secondarySections.map(link)}
       </WorkspaceMenu>
     </nav>
     <div className="connection-area">
       <span className="visually-hidden" role="status">{connection}</span>
+      <button className="alert-bell" type="button" onClick={onNotifications}
+        aria-label={`Notifications, message alerts ${alertsEnabled ? 'on' : 'off'}, ${unread} unread`}
+        title={`Notification settings · Message alerts ${alertsEnabled ? 'on' : 'off'}`}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M5 10a7 7 0 0 1 14 0v4l2 4H3l2-4zM10 21h4" />
+          {!alertsEnabled && <path d="M2 2l20 20" />}
+        </svg>
+        {unread > 0 && <span>{unread > 99 ? '99+' : unread}</span>}
+      </button>
       <WorkspaceMenu name="Radio connection" label={<>
         <span className={`status-dot${connected ? ' status-dot--connected' : ''}`} aria-hidden="true" />
         <span className="radio-summary">{deviceLabel}</span>

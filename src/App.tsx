@@ -26,7 +26,8 @@ import { formatCompanionSetup } from './sharing/setupLink.ts'
 import { RxInspector } from './diagnostics/RxInspector.tsx'
 import { openRadioStorage, radioKeyFromPublicKey } from './storage/index.ts'
 import type { RadioKey } from './storage/index.ts'
-import { messageAlert } from './chats/notification.ts'
+import { conversations, unreadReceipts } from './chats/model.ts'
+import { messageAlert, pageFocused, playChime } from './chats/notification.ts'
 import { TraceWorkspace } from './paths/TraceWorkspace.tsx'
 import type { MapPath } from './paths/model.ts'
 import { contactPosition, contactRole } from './contacts/model.ts'
@@ -93,6 +94,9 @@ function App() {
     () => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
   )
   const [notificationError, setNotificationError] = useState('')
+  const focusNotifications = useRef(false)
+  const [capturing, setCapturing] = useState(false)
+  const [diagnostic, setDiagnostic] = useState('Telemetry')
   const fullStorageNotified = useRef(new Set<string>())
   const setActiveChat = useCallback((key: RadioKey | null, id: string | null) => {
     activeChat.current = { key, id }
@@ -125,6 +129,27 @@ function App() {
   const cacheStatus = useSyncExternalStore(cache.subscribe, cache.getSnapshot)
   const messageStatus = useSyncExternalStore(messageSync.subscribe, messageSync.getSnapshot)
   const directStatus = useSyncExternalStore(directMessages.subscribe, directMessages.getSnapshot)
+  const connectedKey = snapshot.device?.publicKey.toLowerCase()
+  const inboxData = connectedKey && connectedKey !== directStatus.key && ['ready', 'syncing'].includes(snapshot.phase)
+    ? (messageStatus.key === connectedKey ? messageStatus.data : null)
+    : directStatus.data
+  const unreadCount = useMemo(() => {
+    if (!inboxData) return 0
+    const read = new Set(inboxData.readMessages)
+    return conversations(inboxData).reduce((sum, chat) => sum + unreadReceipts(chat.messages, read).length, 0)
+  }, [inboxData])
+  useEffect(() => {
+    document.title = unreadCount ? `(${unreadCount}) Packet Pigeon` : 'Packet Pigeon'
+  }, [unreadCount])
+  function revealNotifications() {
+    focusNotifications.current = false
+    const panel = document.getElementById('notifications')
+    panel?.focus()
+    panel?.scrollIntoView({ block: 'center' })
+  }
+  useEffect(() => {
+    if (focusNotifications.current && activeSection === 'Settings') revealNotifications()
+  }, [activeSection])
   const discoveryConnected = snapshot.phase === 'syncing' || snapshot.phase === 'ready'
   const discovery = useRadioDiscoveries(snapshot.device?.publicKey, discoveryConnected,
     hasOpenedChats || hasOpenedDiscovery || hasOpenedMap || hasOpenedDiagnostics || hasOpenedContacts, cacheStatus.saving)
@@ -228,17 +253,19 @@ function App() {
     if (!settings.preferences.syncedMessageAlerts || typeof Notification === 'undefined'
       || Notification.permission !== 'granted') return
     const alert = messageAlert(data, message, snapshot.device?.publicKey.toLowerCase() === key ? snapshot.device.name : '')
-    if (!alert || (!document.hidden && document.hasFocus()
+    if (!alert || (pageFocused()
       && activeChat.current.key === key && activeChat.current.id === alert.conversationId)) return
     try {
-      const notification = new Notification(`Packet Pigeon: ${alert.title}`, { body: message.text, tag: `packet-pigeon:${key}:${message.id}` })
+      const notification = new Notification(`Packet Pigeon: ${alert.title}`, { body: settings.preferences.notificationPreviews ? message.text : 'New message',
+        silent: true, tag: `packet-pigeon:${key}:${message.id}` })
+      playChime(settings.preferences.alertVolume)
       notification.onclick = () => {
         if (navigateRadioAlert(key, 'Chats', alert.conversationId)) notification.close()
       }
     } catch (error) {
       setNotificationError(error instanceof Error ? `Could not show browser notification: ${error.message}` : 'Could not show browser notification.')
     }
-  }), [settings.preferences.syncedMessageAlerts, snapshot.device, navigateRadioAlert])
+  }), [settings.preferences.syncedMessageAlerts, settings.preferences.notificationPreviews, settings.preferences.alertVolume, snapshot.device, navigateRadioAlert])
 
   useEffect(() => cache.subscribeToDiscoveries((key, discovery) => {
     if (!settings.preferences.discoveredContactAlerts || typeof Notification === 'undefined'
@@ -284,6 +311,16 @@ function App() {
       }
     }
   }, [settings.preferences.fullStorageAlerts, snapshot, navigateRadioAlert])
+
+  function testNotification() {
+    try {
+      new Notification('Packet Pigeon', { body: 'Test notification', silent: true })
+      playChime(settings.preferences.alertVolume)
+      setNotificationError('')
+    } catch (error) {
+      setNotificationError(String(error))
+    }
+  }
 
   function requestNotifications() {
     if (typeof Notification === 'undefined') return
@@ -403,7 +440,15 @@ function App() {
         Skip to content
       </a>
 
-      <WorkspaceHeader section={activeSection} connection={connection} connected={snapshot.phase === 'ready'}
+      <WorkspaceHeader unread={unreadCount} capturing={capturing}
+        alertsEnabled={settings.preferences.syncedMessageAlerts && notificationPermission === 'granted'}
+        onNotifications={() => {
+          if (activeSection === 'Settings') revealNotifications()
+          else focusNotifications.current = true
+          settings.update('alertPromptDismissed', true)
+          window.location.hash = 'settings'
+        }}
+        section={activeSection} connection={connection} connected={snapshot.phase === 'ready'}
         onSelectSection={() => setDisplayPath(null)}
         deviceLabel={canDisconnect && snapshot.device && snapshot.transport
           ? `${snapshot.device.name || 'Radio'} · ${transportName(snapshot.transport)}` : canDisconnect ? connection : 'Connect radio'}
@@ -421,6 +466,16 @@ function App() {
         </>} />
 
       <main className="main-content" id="main-content" tabIndex={-1}>
+        {snapshot.phase === 'ready' && !settings.preferences.alertPromptDismissed && !settings.preferences.syncedMessageAlerts
+          && (notificationPermission === 'default' || notificationPermission === 'granted') &&
+          <aside className="alert-invite">
+            Get desktop alerts for new messages while Packet Pigeon is open?
+            <button type="button" onClick={() => {
+              settings.update('syncedMessageAlerts', true)
+              if (notificationPermission === 'default') requestNotifications()
+            }}>Enable alerts</button>
+            <button type="button" onClick={() => settings.update('alertPromptDismissed', true)}>Not now</button>
+          </aside>}
         {(snapshot.error || retention.error || retention.removed > 0
           || cacheStatus.error || messageStatus.error || messageStatus.saveFailed || directStatus.error
           || directStatus.cacheLoad.state === 'error' || notificationError) && (
@@ -471,6 +526,11 @@ function App() {
             active={activeSection === 'Chats'} preferences={settings.preferences} locale={settings.locale}
             mapPosition={sharePosition}
             observationSource={session}
+            onContact={(key, contactKey) => {
+              setRadioNavigation({ key, section: 'Contacts', contactKey, sequence: ++navigationSequence.current })
+              window.location.hash = 'contacts'
+            }}
+            alertsEnabled={notificationPermission === 'granted' && settings.preferences.syncedMessageAlerts}
             navigationRequest={navigationRequest} onActiveConversation={setActiveChat}
             pathNodes={knownPathNodes} mapPathNodes={mapPathNodes} onPathMap={showPathOnMap}
             readChannelKey={(key, channel) => session.readChannelShareKey(key, channel.index, channel.name)} />
@@ -478,19 +538,31 @@ function App() {
         {hasOpenedDiagnostics && <div hidden={activeSection !== 'Diagnostics'}>
           <div className="section-pane">
             <div className="pane-heading"><h1>Diagnostics</h1></div>
-            <OwnTelemetry active={activeSection === 'Diagnostics'} snapshot={snapshot} session={session}
-              radioBusy={messageStatus.syncing || directStatus.activeId !== null} />
-            <TraceWorkspace active={activeSection === 'Diagnostics'} snapshot={snapshot} session={session}
-              nodes={knownPathNodes} mapSelection={mapTrace} mapRequest={mapTraceRequest} onMap={showPathOnMap} />
-            <RxInspector snapshot={snapshot} session={session} prefs={settings.preferences} locale={settings.locale}
-              pathNodes={knownPathNodes} mapPathNodes={mapPathNodes} onMap={showPathOnMap} />
+            <nav className="diagnostic-nav" aria-label="Diagnostic tools">
+              {['Telemetry', 'Path trace', 'Packet capture'].map((tool) =>
+                <button type="button" key={tool} aria-pressed={diagnostic === tool} onClick={() => setDiagnostic(tool)}>
+                  {tool}{tool === 'Packet capture' && capturing ? ' · Live' : ''}
+                </button>)}
+            </nav>
+            <div hidden={diagnostic !== 'Telemetry'}>
+              <OwnTelemetry active={activeSection === 'Diagnostics' && diagnostic === 'Telemetry'} snapshot={snapshot} session={session}
+                radioBusy={messageStatus.syncing || directStatus.activeId !== null} />
+            </div>
+            <div hidden={diagnostic !== 'Path trace'}>
+              <TraceWorkspace active={activeSection === 'Diagnostics'} snapshot={snapshot} session={session}
+                nodes={knownPathNodes} mapSelection={mapTrace} mapRequest={mapTraceRequest} onMap={showPathOnMap} />
+            </div>
+            <div hidden={diagnostic !== 'Packet capture'}>
+              <RxInspector onCapture={setCapturing} snapshot={snapshot} session={session} prefs={settings.preferences} locale={settings.locale}
+                pathNodes={knownPathNodes} mapPathNodes={mapPathNodes} onMap={showPathOnMap} />
+            </div>
           </div>
         </div>}
         {activeSection === 'Settings' && (
           <div className="section-pane">
             <div className="pane-heading"><h1>Settings</h1></div>
             <PreferencesPanel preferences={settings.preferences} saveFailed={settings.saveFailed} update={settings.update} wake={wake}
-              notifications={{ permission: notificationPermission, error: notificationError, request: requestNotifications }} />
+              notifications={{ permission: notificationPermission, error: notificationError, request: requestNotifications, test: testNotification }} />
             <Suspense fallback={null}>
               <DeviceSettingsPanel snapshot={snapshot} session={session}
                 radioBusy={messageStatus.syncing || directStatus.activeId !== null} />
@@ -547,7 +619,7 @@ function App() {
         )}
         {hasOpenedContacts && (
           <div className="contacts-slot" hidden={activeSection !== 'Contacts'}>
-            <ContactsPanel snapshot={snapshot} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
+            <ContactsPanel onMessage={(key, contactKey) => navigateRadioAlert(key, 'Chats', 'direct:' + contactKey.toLowerCase())} snapshot={snapshot} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
               active={activeSection === 'Contacts'} messageStatus={directStatus}
               radioNavigation={radioNavigation?.section === 'Contacts' ? radioNavigation : null} onRadioNavigationHandled={clearRadioNavigation}
               messageSyncing={messageStatus.syncing} messageSending={directStatus.activeId !== null}
@@ -589,7 +661,7 @@ function App() {
           <div hidden={!mapVisible}>
             <div className="section-pane">
               <div className="pane-heading">
-                <h1>{activeSection === 'Tools' ? 'Tools' : 'Map'}</h1>
+                <h1>{activeSection === 'Tools' ? 'Terrain & coverage' : 'Map'}</h1>
               </div>
               <Suspense fallback={<StateMessage kind="loading" title="Loading map" description="Opening the map and terrain tools." />}>
                 <MapWorkspace radioNodes={radioNodes} showTerrain={activeSection === 'Tools'}
@@ -605,6 +677,7 @@ function App() {
                   displayPath={displayPath} clearPath={() => setDisplayPath(null)}
                   traceSelection={mapTrace} changeTraceSelection={setMapTrace}
                   reviewTrace={() => {
+                    setDiagnostic('Path trace')
                     setMapTraceRequest((value) => value + 1)
                     window.location.hash = 'diagnostics'
                   }}

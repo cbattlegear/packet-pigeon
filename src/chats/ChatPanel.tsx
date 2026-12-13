@@ -19,6 +19,7 @@ import { discoveryEntries, discoveryPathNodes } from '../discovery/model.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
 import { ShareModal } from '../sharing/ShareDialogs.tsx'
 import { contactShareLink } from '../sharing/meshcoreLinks.ts'
+import { pageFocused } from './notification.ts'
 import { conversations, correlateChannelObservations, matchingChannelReceipts, messageDay, messageTimelineTime, messageVisibility, nodeMessageSender, oldestUnreadReceipt, receiptHopCount, receiptPathDescription, searchMessages, unreadReceipts } from './model.ts'
 import type { Conversation } from './model.ts'
 import { ChatSearch } from './ChatSearch.tsx'
@@ -63,11 +64,22 @@ type Props = {
   mapPathNodes?: readonly PathNode[]
   onPathMap?: (path: MapPath) => void
   mapPosition?: Coordinates | null
+  onContact?: (key: RadioKey, contactKey: string) => void
+  alertsEnabled?: boolean
   navigationRequest?: { key: RadioKey; id: string; sequence: number } | null
   onActiveConversation?: (key: RadioKey | null, id: string | null) => void
 }
 
+function openRadioMenu() {
+  const summary = document.querySelector<HTMLElement>('.connection-area summary')
+  summary?.focus()
+  summary?.click()
+}
+
 type ChatDisplay = {
+  onContact?: Props['onContact']
+  alertsEnabled?: boolean
+  focusRequest?: number
   active: boolean
   preferences: AppPreferences
   read: ReadonlySet<string>
@@ -194,7 +206,7 @@ function MessageContextActions({ context, onClose, children }: {
 }
 
 export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status, cacheSaving, nodeSession,
-  active, preferences, locale, readChannelKey, observationSource, mapPosition, navigationRequest, onActiveConversation,
+  active, preferences, locale, readChannelKey, observationSource, mapPosition, navigationRequest, onActiveConversation, onContact, alertsEnabled,
   pathNodes, mapPathNodes = [], onPathMap }: Props) {
   const live = (snapshot.phase === 'ready' || snapshot.phase === 'syncing') && snapshot.device
     ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
@@ -216,11 +228,12 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
   const formatClock = useMemo(() => clockFormatter(locale, preferences.clock, false).format, [locale, preferences.clock])
   const formatDate = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format, [locale])
   const listDate = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format, [locale])
+  const inbox = items.filter((item) => item.messages.length || (radioKey && direct.draft(radioKey, item.id)))
   const radioSelection = selection?.key === radioKey ? selection : null
   const savedId = data?.preferences?.selectedConversationId
   const selected = (radioSelection ? items.find((item) => item.id === radioSelection.id) : undefined)
     ?? (savedId ? items.find((item) => item.id === savedId) : undefined)
-    ?? items[0]
+    ?? inbox[0] ?? (items.length === 1 ? items[0] : undefined)
   const searchTarget = radioSelection?.id === selected?.id ? radioSelection?.searchTarget : undefined
   const regionNames: NamedRegion[] | null = data?.channelScopes !== undefined && !validChannelScopeSettings(data.channelScopes)
     ? null : [
@@ -243,6 +256,8 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
 
   useEffect(() => {
     if (!navigationRequest) return
+    setUnreadOnly(false)
+    setInboxCollapsed(true)
     setOfflineChoice(navigationRequest.key)
     setSelection({ key: navigationRequest.key, id: navigationRequest.id })
   }, [navigationRequest])
@@ -309,7 +324,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
           </div>}
           {radioKey && data && <>
             <ChatSearch key={radioKey} items={items} onOpen={chooseConversation} />
-            <ConversationList items={items} selectedId={selected?.id} status={status} read={read} unreadOnly={unreadOnly}
+            <ConversationList items={inbox} selectedId={selected?.id} status={status} read={read} unreadOnly={unreadOnly}
               showPreviews={preferences.chatPreviews} formatDate={listDate} formatTime={formatTime}
               onUnreadOnlyChange={setUnreadOnly}
               onSelect={chooseConversation} />
@@ -320,6 +335,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
         <section className="conversation-pane" aria-label="Conversation">
           <div className="state-message">
             <h2>Select a radio</h2>
+            <button type="button" className="chat-sync" onClick={openRadioMenu}>Connect radio</button>
             <p>Connect a radio or select a saved radio to browse chats.</p>
           </div>
         </section>
@@ -353,7 +369,8 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
             searchTarget={searchTarget} syncControl={syncControl}
             senderName={snapshot.phase === 'ready' && snapshot.device?.publicKey === radioKey ? snapshot.device.name : null}
             display={{
-              active, preferences, read, formatTime, formatClock, formatDate, mapPosition, ownContact,
+              active, preferences, read, formatTime, formatClock, formatDate, mapPosition, ownContact, onContact, alertsEnabled,
+              focusRequest: navigationRequest?.key === radioKey && navigationRequest?.id === selected?.id ? navigationRequest?.sequence : undefined,
               nodeSession, nodeReady: Boolean(live && live === radioKey && canSync),
               nodeBusy: cacheSaving || messageStatus.syncing || messageStatus.pending || status.activeId !== null,
               contacts: data.contacts, channels: live ? snapshot.channels : data.channels,
@@ -474,9 +491,9 @@ type WorkspaceProps = {
 }
 
 function NewChat({ items, onChoose }: { items: Conversation[]; onChoose: (id: string) => void }) {
-  const destinations = items.filter((item) => item.recipient || item.channel)
+  const destinations = items.filter((item) => item.recipient || item.channel || item.node?.type === 'sensor')
   return <label className="chat-new" title="New chat">
-    <span aria-hidden="true">+</span>
+    <span aria-hidden="true">+ New chat</span>
     <select aria-label="New chat" value="" disabled={!destinations.length} onChange={(event) => {
       if (event.currentTarget.value) onChoose(event.currentTarget.value)
     }}>
@@ -519,14 +536,14 @@ function ConversationList({ items, selectedId, status, read, showPreviews, unrea
                   onClick={() => onSelect(item.id)}>
                   <strong>{item.title}</strong>
                   {date && <time dateTime={date.toISOString()} title={formatTime(date)}>{formatDate(date)}</time>}
-                  {showPreviews && <span>{last ? channelMessageBody(last) || 'Received entry' : 'No messages yet'}</span>}
+                  {showPreviews && <span>{last ? channelMessageBody(last) || 'Received entry' : 'Draft'}</span>}
                   {unread > 0 && <small>{unread} unread</small>}
                 </button>
               </li>
             )
           })}
         </ul>
-      ) : <p className="chat-empty-list">{unreadOnly ? 'No unread conversations.' : 'Sync contacts or messages to start a conversation.'}</p>}
+      ) : <p className="chat-empty-list">{unreadOnly ? 'No unread conversations.' : 'Use New chat to start a conversation.'}</p>}
       {status.activeId && <p className="chat-active" role="status">A message is in progress.</p>}
     </nav>
   )
@@ -536,7 +553,7 @@ function ConversationPane({ radioKey, data, selected, direct, status, senderName
   if (!selected) {
     return (
       <section className="conversation-pane" aria-label="Conversation">
-        <div className="state-message"><h2>No conversations</h2><p>Sync contacts or channels to start a conversation.</p></div>
+        <div className="state-message"><h2>No conversations</h2><p>Choose New chat to start a conversation with a saved contact or channel.</p></div>
       </section>
     )
   }
@@ -665,8 +682,8 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   }
 
   useLayoutEffect(() => {
-    if (active && preferences.composerAutofocus && !searchTarget) composer.current?.focus({ preventScroll: true })
-  }, [active, preferences.composerAutofocus, searchTarget])
+    if (active && (preferences.composerAutofocus || display.focusRequest) && !searchTarget) composer.current?.focus({ preventScroll: true })
+  }, [active, preferences.composerAutofocus, searchTarget, display.focusRequest])
 
   useLayoutEffect(() => {
     if (!active) {
@@ -689,7 +706,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
         const bounds = row.getBoundingClientRect()
         if (bounds.top < 0 || bounds.bottom > window.innerHeight) row.scrollIntoView({ block: 'start' })
         row.focus({ preventScroll: true })
-        const away = scrolls ? list.scrollHeight - list.scrollTop - list.clientHeight >= 60 : row !== list.lastElementChild
+        const away = scrolls ? list.scrollHeight - list.scrollTop - list.clientHeight >= 60 : list.getBoundingClientRect().bottom > window.innerHeight
         following.current = !away
         setAwayFromBottom(away)
         return
@@ -705,8 +722,8 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
         } else if (row.getBoundingClientRect().bottom > window.innerHeight) {
           row.scrollIntoView({ block: 'start' })
         }
-        following.current = false
-        setAwayFromBottom(true)
+        following.current = list.scrollHeight - list.scrollTop - list.clientHeight < 60
+        setAwayFromBottom(!following.current)
       }
     }
     if (following.current) list.scrollTop = list.scrollHeight
@@ -721,7 +738,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
     if (!active || !unread.length || !list) return
     const ids = new Set(unread.map((message) => message.id))
     const observer = new IntersectionObserver((entries) => {
-      if (document.hidden) return
+      if (!pageFocused()) return
       const seen: string[] = []
       for (const entry of entries) {
         const id = (entry.target as HTMLElement).dataset.receiptId
@@ -736,15 +753,19 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
     }, { threshold: 0.01 })
     function observeVisibleTab() {
       observer.disconnect()
-      if (document.hidden || !list) return
+      if (!pageFocused() || !list) return
       for (const row of list.children) {
         const id = (row as HTMLElement).dataset.receiptId
         if (id && ids.has(id)) observer.observe(row)
       }
     }
     observeVisibleTab()
+    window.addEventListener('focus', observeVisibleTab)
+    window.addEventListener('blur', observeVisibleTab)
     document.addEventListener('visibilitychange', observeVisibleTab)
     return () => {
+      window.removeEventListener('focus', observeVisibleTab)
+      window.removeEventListener('blur', observeVisibleTab)
       document.removeEventListener('visibilitychange', observeVisibleTab)
       observer.disconnect()
     }
@@ -892,8 +913,10 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   return (
     <section className="conversation-pane" aria-label={`Conversation with ${conversation.title}`}>
       <header className="conversation-heading">
-        <h2>{conversation.title}</h2>
-        {syncControl}
+        <h2>{conversation.recipient && display.onContact
+          ? <button className="chat-contact" type="button" title="View contact"
+            onClick={() => display.onContact?.(radioKey, conversation.recipient!)}>{conversation.title}</button>
+          : conversation.title}</h2>
         <input type="search" className="chat-search" aria-label="Search messages" placeholder="Search messages"
           value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
         {isChannel && observer && (observed.phase === 'active' || observed.phase === 'starting'
@@ -902,27 +925,41 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
             onClick={() => {
               if (conversation.channel && regionNames) void observer.start(radioKey, conversation.channel, regionNames)
             }}>Observe</button>)}
-        {conversation.id.startsWith('direct:') && <label className="chat-alert-select">Alerts
-          <select aria-label={`Browser alerts for ${conversation.title}`} value={muted ? 'muted' : 'all'}
-            disabled={savingNotification} onChange={(event) => {
-              const muted = event.currentTarget.value === 'muted'
-              setSavingNotification(true)
-              void (async () => {
-                try {
-                  const storage = await openRadioStorage()
-                  try { await storage.update(radioKey, { directNotification: { conversationId: conversation.id, muted } }) }
-                  finally { storage.close() }
-                  await direct.load(radioKey)
-                  setActionError('')
-                } catch (error) {
-                  setActionError(errorText(error))
-                } finally { setSavingNotification(false) }
-              })()
-            }}>
-            <option value="all">All messages</option><option value="muted">Muted</option>
-          </select>
-        </label>}
-        {conversation.recipient && <RetrySettings key={radioKey} radioKey={radioKey} current={options} direct={direct} />}
+        {syncControl}
+        {conversation.id.startsWith('direct:') && <details className="chat-options" onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus()
+          }
+        }} onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+        }}>
+          <summary aria-label="Conversation options" title="Conversation options">•••</summary>
+          <div>
+            <label className="chat-alert-select">Alerts
+              <select aria-label={`Browser alerts for ${conversation.title}`} value={muted ? 'muted' : 'all'}
+                disabled={savingNotification} onChange={(event) => {
+                  const muted = event.currentTarget.value === 'muted'
+                  setSavingNotification(true)
+                  void (async () => {
+                    try {
+                      const storage = await openRadioStorage()
+                      try { await storage.update(radioKey, { directNotification: { conversationId: conversation.id, muted } }) }
+                      finally { storage.close() }
+                      await direct.load(radioKey)
+                      setActionError('')
+                    } catch (error) {
+                      setActionError(errorText(error))
+                    } finally { setSavingNotification(false) }
+                  })()
+                }}>
+                <option value="all">All messages</option><option value="muted">Muted</option>
+              </select>
+            </label>
+            {conversation.recipient && <RetrySettings key={radioKey} radioKey={radioKey} current={options} direct={direct} />}
+          {display.alertsEnabled === false && <small>Desktop alerts are off. Use the bell to enable them.</small>}
+          </div>
+        </details>}
       </header>
       {room && <Suspense fallback={null}>
         <RemoteNodeLogin session={nodeSession} radioKey={radioKey} nodeKey={room.publicKey} type={3}
@@ -1081,6 +1118,8 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
       {actionError && <p className="chat-action-error" role="alert">{actionError}</p>}
       {(isChannel || conversation.id.startsWith('direct:')) && (conversation.node?.type !== 'sensor' || draft !== '') && (
         <form className="chat-composer" onSubmit={(event) => void send(event)}>
+          {!nodeReady && <p className="offline-draft">Offline · Connect the selected radio before sending.
+            {' '}<button type="button" onClick={openRadioMenu}>Connect to send</button></p>}
           <div className="chat-compose-field">
             {active && <ComposerTools ownContact={ownContact} contacts={contacts} channels={channels}
               readChannelKey={readChannelKey} mapPosition={mapPosition} insert={insertInDraft} />}
@@ -1145,7 +1184,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                 }
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !event.repeat) {
                   event.preventDefault()
-                  if (roomCanPost && draft && !invalid && status.activeId === null && (conversation.recipient || conversation.channel)) {
+                  if (nodeReady && roomCanPost && draft && !invalid && status.activeId === null && (conversation.recipient || conversation.channel)) {
                     event.currentTarget.form?.requestSubmit()
                   }
                 }
@@ -1162,7 +1201,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
               {limit === null ? bytes : `${bytes}/${limit}`}<span className="chat-sr-only"> UTF-8 bytes</span>
             </span>}
             <button className="chat-send" type="submit" aria-label={room ? 'Post message' : 'Send message'}
-              disabled={!roomCanPost || !draft || Boolean(invalid) || status.activeId !== null
+              disabled={!nodeReady || !roomCanPost || !draft || Boolean(invalid) || status.activeId !== null
                 || !(conversation.recipient || conversation.channel)}>{room ? 'Post' : 'Send'}</button>
           </div>
           <p id={draftErrorId} className="chat-action-error">{invalid || (room && !roomCanPost ? 'Posting access required.'

@@ -31,6 +31,7 @@ test('notification permission and per-channel mode persist independently', async
   t.after(() => context.close())
   await context.addInitScript(() => {
     class MockNotification {
+      constructor(title, options) { window.testAlert = { title, ...options } }
       static permission = 'default'
       static async requestPermission() { MockNotification.permission = 'granted'; return 'granted' }
     }
@@ -41,6 +42,9 @@ test('notification permission and per-channel mode persist independently', async
   await page.goto(`${url}#settings`)
   await page.getByRole('button', { name: 'Allow browser notifications' }).click()
   await page.getByText('Permission: granted.').waitFor()
+  await page.getByRole('slider', { name: /Message chime/ }).press('ArrowRight')
+  await page.getByRole('button', { name: 'Test notification' }).click()
+  assert.equal(await page.evaluate(() => window.testAlert.body), 'Test notification')
   await page.getByLabel('Alert for synced messages').check()
   await page.evaluate(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
@@ -138,6 +142,7 @@ test('sync progress follows saved receipts and a saved message alerts once', asy
   assert.equal(await page.evaluate(() => window.alerts.length), 1)
   await page.evaluate(() => window.alerts[0].onclick())
   await page.getByRole('region', { name: /Conversation with Unknown contact 010203040506/ }).waitFor()
+  await page.getByLabel('Conversation options').click()
   await page.getByLabel('Browser alerts for Unknown contact 010203040506').selectOption('muted')
   await page.waitForFunction(async () => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
@@ -858,7 +863,8 @@ test('channel chat sends, replies by name, and keeps local message actions scope
   }, radio)
   const fixture = page.locator('#channel-chat-fixture')
   const nav = fixture.getByRole('navigation', { name: 'Conversations' })
-  await nav.getByRole('button', { name: /Quiet/ }).waitFor()
+  await fixture.getByLabel('New chat').locator('option', { hasText: 'Quiet' }).waitFor({ state: 'attached' })
+  assert.equal(await nav.getByRole('button', { name: /Quiet/ }).count(), 0)
   await nav.getByRole('button', { name: /Public/ }).click()
   const conversation = fixture.getByRole('region', { name: 'Conversation with Public' })
   const bob = conversation.locator('[data-receipt-id="Bob"]')
