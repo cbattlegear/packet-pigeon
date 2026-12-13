@@ -428,7 +428,7 @@ test('clicking a message route after visiting Map at world zoom zooms the hidden
 
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
-  await page.getByRole('button', { name: /Public/ }).waitFor()
+  await page.getByLabel('New chat').selectOption({ label: 'Public' })
 
   const twoHopText = 'Bob: Two hop route'
   const twoHopTs = 1703123600
