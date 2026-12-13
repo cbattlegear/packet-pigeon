@@ -182,7 +182,7 @@ test('incoming messages show plain hop counts in chat, clickable hops in Message
   await page.getByRole('link', { name: 'Chats' }).click()
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
-  await page.getByRole('button', { name: 'Alice' }).waitFor()
+  await page.getByLabel('New chat').selectOption({ label: 'Alice' })
 
   const dmDirectText = 'Hello direct!'
   const dmFloodText = 'Queued flood DM'

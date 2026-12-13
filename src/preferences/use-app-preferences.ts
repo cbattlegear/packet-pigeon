@@ -22,6 +22,7 @@ export function useAppPreferences() {
 
   function update<K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) {
     const next = { ...preferences, [key]: value }
+    if (key === 'syncedMessageAlerts') next.alertPromptDismissed = true
     setPreferences(next)
     try {
       localStorage.setItem(preferenceKey, JSON.stringify(next))

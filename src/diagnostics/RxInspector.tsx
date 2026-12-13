@@ -11,6 +11,7 @@ import type { MapPath, PathNode } from '../paths/model.ts'
 import './diagnostics.css'
 
 type Props = {
+  onCapture?: (active: boolean) => void
   snapshot: CompanionSnapshot
   session: Pick<CompanionSession, 'getSnapshot' | 'subscribeToPushes'>
   prefs: AppPreferences
@@ -26,7 +27,7 @@ function connectedRadio(snapshot: CompanionSnapshot) {
   return snapshot.phase === 'ready' || snapshot.phase === 'syncing' ? snapshot.device?.publicKey ?? null : null
 }
 
-export function RxInspector({ snapshot, session, prefs, locale, pathNodes, mapPathNodes = [], onMap }: Props) {
+export function RxInspector({ onCapture, snapshot, session, prefs, locale, pathNodes, mapPathNodes = [], onMap }: Props) {
   const currentKey = connectedRadio(snapshot)
   const [captureKey, setCaptureKey] = useState<string | null>(null)
   const [buffer, setBuffer] = useState<{ key: string; entries: CapturedPacket[] } | null>(null)
@@ -40,6 +41,7 @@ export function RxInspector({ snapshot, session, prefs, locale, pathNodes, mapPa
   const heading = useId()
   if (captureKey && currentKey && currentKey !== captureKey) setCaptureKey(null)
   const capturing = captureKey !== null && captureKey === currentKey
+  useEffect(() => { onCapture?.(capturing) }, [capturing, onCapture])
   const format = useMemo(() => clockFormatter(locale, prefs.clock).format, [locale, prefs.clock])
   const entries = buffer?.entries ?? emptyPackets
   const types = useMemo(() => {

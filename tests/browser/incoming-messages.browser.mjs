@@ -26,6 +26,11 @@ for (const transport of ['usb', 'bluetooth']) {
       const context = await browser.newContext({ viewport: { width: 1200, height: 840 } })
       t.after(() => context.close())
       await context.addInitScript(({ transport, notificationOrder }) => {
+        window.desktopAlerts = []
+        window.Notification = class {
+          static permission = 'granted'
+          constructor(title, options) { window.desktopAlerts.push({ title, ...options }) }
+        }
         const encoder = new TextEncoder()
         const key = 'ab'.repeat(32)
         const contact = new Uint8Array(148)
@@ -233,10 +238,24 @@ for (const transport of ['usb', 'bluetooth']) {
       const pane = page.getByRole('region', { name: 'Conversation with D3skt Pong' })
       await pane.waitFor()
       await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Enable alerts' }).click()
+      const unfocused = notificationOrder === 'after-ack'
+      const hidden = transport === 'bluetooth' && !unfocused
+      if (hidden) {
+        await page.getByRole('button', { name: /Notifications, message alerts on/ }).click()
+        await page.getByLabel('Show message text in notifications').uncheck()
+        await page.getByRole('link', { name: 'Chats' }).click()
+      }
       const draft = pane.getByLabel('Message', { exact: true })
       await draft.fill('ping')
       await pane.getByRole('button', { name: 'Send message', exact: true }).click()
       await pane.getByText('Delivered', { exact: true }).waitFor()
+      await page.evaluate(({ hidden, unfocused }) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+        Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => !unfocused })
+        window.dispatchEvent(new Event(unfocused ? 'blur' : 'focus'))
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, { hidden, unfocused })
       const deliver = async () => {
         await page.waitForFunction(() => window.receiveFixture.receiptHeld)
         // The reply arrives after send/ACK and sync-start cache reads have completed.
@@ -268,6 +287,20 @@ for (const transport of ['usb', 'bluetooth']) {
       const [pong] = savedPongs
       await pane.getByText('pong 1', { exact: true }).waitFor({ timeout: 1500 })
       assert.deepEqual(await pane.locator('.chat-bubble > p').allTextContents(), ['ping', 'pong 1'])
+      const alerts = await page.evaluate(() => window.desktopAlerts)
+      assert.equal(alerts.length, hidden || unfocused ? 1 : 0)
+      if (hidden || unfocused) {
+        assert.equal(alerts[0].body, hidden ? 'New message' : 'pong 1')
+        await page.waitForFunction(() => document.title === '(1) Packet Pigeon')
+        await page.getByRole('button', { name: /Notifications, message alerts on, 1 unread/ }).waitFor()
+      }
+      await page.evaluate(() => {
+        delete document.hidden
+        delete document.hasFocus
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+      })
+      await page.waitForFunction(() => document.title === 'Packet Pigeon')
       const reply = pane.locator('.chat-message').filter({ hasText: 'pong 1' })
       assert.equal(await reply.locator('time').getAttribute('datetime'), new Date(pong.receivedAt).toISOString())
       if (transport === 'usb' && notificationOrder === 'after-ack') {

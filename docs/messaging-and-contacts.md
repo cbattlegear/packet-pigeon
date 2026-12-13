@@ -45,22 +45,23 @@ not possible. Browser storage eviction can also remove saved receipts.
 
 ## Direct messages
 
-Choose a companion contact in **Chats**, write a message, and select
+Select **Message** on a companion in Contacts or choose **New chat** in Chats.
+Select the conversation title to return to the contact. Write a message and select
 **Send message** while the selected radio is connected. Messages use at most
 158 UTF-8 bytes and cannot contain NUL characters. The limit leaves room for
 retry metadata on all eight attempts and fits older companion frame sizes.
-A disconnected send reports an error and keeps its draft; it is not queued
-for automatic transmission.
+Offline, **Connect to send** opens the radio menu. Drafts stay editable and
+require an explicit send after connecting.
 Messages and, by default, drafts are stored in the browser's per-radio cache,
 including when the radio is offline.
 
-Use **New chat** to choose a cached contact or channel, or **Unread** to
+The inbox lists conversations with messages or drafts. Use **New chat** to choose a cached contact or channel, or **Unread** to
 filter the conversation list. Search filters messages in the selected chat.
 **Search all chats** finds cached messages on the selected radio and opens the
 matching message in its conversation.
 Date and New messages dividers mark the history; **Jump to bottom** returns to
 the latest messages. Press Enter to send, or Shift+Enter for a newline.
-Only receipts brought into view are marked read, including while searching.
+Receipts are marked read when visible in the focused window, including while searching.
 Contact unread badges use the same per-radio read markers as Chats; ambiguous
 sender prefixes are not attributed to a contact.
 
@@ -438,7 +439,11 @@ tab's memory. Previously saved drafts remain in the radio cache. **Keep screen
 on** uses the browser's Screen Wake Lock API while the tab is visible and
 depends on browser and device support.
 
-Browser notifications are opt-in in Settings and require browser permission.
+The header bell opens **Browser notifications** in Settings. Its badge and
+the tab title show the unread count independently of desktop alerts.
+Opt in from the first connection prompt or allow browser notifications and
+enable **Alert for synced messages** in Settings. Use **Test notification** to
+check delivery. The optional message chime starts at zero volume.
 They alert for direct and channel text, room posts, and sensor alerts saved during message sync while
 the app remains open, not after closure or through background push. The Channels
 page offers all, mentions-only and muted modes per radio and channel. Mentions
@@ -449,7 +454,9 @@ and already-read or possible-repeat receipts do not alert;
 possible repeats can be distinct messages. Clicking an alert opens its chat.
 Slot removals and name changes pause a saved mode until it is chosen again;
 same-name replacement channels cannot be detected without an observed removal.
-Alert previews contain message text.
+Hide message text by clearing **Show message text in notifications**. The
+conversation title remains visible. Use **Conversation options** in a direct
+chat for muting and retry settings.
 Optional discovered-contact alerts cover newly cached USB adverts, not BLE
 adverts or previously known contacts. Optional full-storage alerts use the
 connected radio's reported contact and channel counts and capacities.

@@ -154,7 +154,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.getByRole('banner').getByText('Connected', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Chats', exact: true }).click()
   const conversations = page.getByRole('navigation', { name: 'Conversations', exact: true })
-  await conversations.getByRole('button', { name: /Study room/ }).click()
+  await page.getByLabel('New chat').selectOption({ label: 'Study room' })
   const roomChat = page.getByRole('region', { name: 'Conversation with Study room' })
   const access = roomChat.getByRole('region', { name: 'Room access' })
   await roomChat.getByLabel('Message', { exact: true }).fill('A new post')

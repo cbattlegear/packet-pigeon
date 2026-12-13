@@ -35,7 +35,7 @@ log in to save a new password. Verification establishes the radio's access
 without identifying which password was accepted.
 Reconnect after an unconfirmed legacy status request or a request the radio
 could not confirm. A delayed reply may still arrive after reconnection.
-**End local repeater access** clears this tab's reported role, management-panel
+**End local session** clears this tab's reported role, management-panel
 status, access and neighbor snapshots, and CLI history without transmitting. It does not revoke
 the repeater's access-list entry, clear remembered passwords,
 affect other tabs, delete synced replies, clear map views already opened, or

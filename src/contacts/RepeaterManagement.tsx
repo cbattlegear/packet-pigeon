@@ -25,6 +25,8 @@ type Props = {
   contacts: readonly ContactEntry[]
   active: boolean
   open: boolean
+  directoryHidden?: boolean
+  toggleDirectory?: () => void
   onBack: () => void
   onMap?: (path: MapPath) => void
 }
@@ -39,10 +41,11 @@ const neighborOrderLabels: Record<RepeaterNeighborOrder, string> = {
 const views = ['Overview', 'Neighbors', 'Access', 'Admin tools', 'CLI'] as const
 type View = (typeof views)[number]
 
-export function RepeaterManagement({ session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
+export function RepeaterManagement({ directoryHidden, toggleDirectory, session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
   const [editingLogin, setEditingLogin] = useState(false)
   const [view, setView] = useState<View>('Overview')
   const [login, setLogin] = useState<RepeaterLogin | null>(null)
+  const [refreshedAt, setRefreshedAt] = useState(0)
   const [status, setStatus] = useState<RepeaterStatus | null>(null)
   const [statsResetSent, setStatsResetSent] = useState(false)
   const [batteryCalibrationSent, setBatteryCalibrationSent] = useState(false)
@@ -160,7 +163,10 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
         setRememberPassword(false)
         setLogin(result)
       }
-      if (operation === 'status' && 'batteryMv' in result) setStatus(result)
+      if (operation === 'status' && 'batteryMv' in result) {
+        setStatus(result)
+        setRefreshedAt(Date.now())
+      }
     } catch (reason) {
       if (operation !== 'resume' || controller.signal.aborted || await refreshRemembered(controller.signal)) {
         setError(reason instanceof Error ? reason.message : 'The repeater request failed.')
@@ -261,7 +267,11 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
             {!showLogin && login && <span role="status">Login reported {login.role === 'guest-or-legacy' ? 'guest or legacy' : login.role} access</span>}
           </p>
         </div>
-        <button type="button" className="repeater-close" onClick={goBack}>Contact details</button>
+        <div className="repeater-navigation">
+          {toggleDirectory && <button type="button" className="directory-toggle" onClick={toggleDirectory}
+            aria-expanded={!directoryHidden}>{directoryHidden ? 'Show contacts' : 'Hide contacts'}</button>}
+          <button type="button" className="repeater-close" onClick={goBack}>Contact details</button>
+        </div>
       </header>
       {!showLogin && <nav className="repeater-view-nav" aria-label="Repeater management">
         {views.slice(0, admin ? views.length : 2).map((item) =>
@@ -323,8 +333,9 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
               <h3 id={`${titleId}-status`}>Status</h3>
               <button type="button" className="repeater-primary" disabled={blocked} onClick={() => void run('status')}>Request status</button>
             </div>
-            {!status && <p className="repeater-empty">No status snapshot.</p>}
+            {!status && <p className="repeater-empty">Request status to check battery, uptime, signal and packet counts.</p>}
             {status && <>
+              <p>Last reply <time dateTime={new Date(refreshedAt).toISOString()}>{new Date(refreshedAt).toLocaleString()}</time></p>
               <dl className="repeater-status-grid">
                 <div><dt>Battery</dt><dd>{status.batteryMv} mV</dd></div>
                 <div><dt>Uptime</dt><dd>{status.uptime} seconds</dd></div>
@@ -364,29 +375,38 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
                 </select>
               </label>
               <button type="button" disabled={blocked}
-                onClick={() => void readNeighbors(0, neighborOrder)}>Request first neighbor page</button>
+                onClick={() => void readNeighbors(0, neighborOrder)}>{neighbors ? 'Refresh neighbors' : 'Load neighbors'}</button>
               {neighbors && neighbors.previousOffsets.length > 0 && <button type="button"
                 disabled={blocked}
                 onClick={() => void readNeighbors(neighbors.previousOffsets.at(-1)!, neighbors.order, neighbors.previousOffsets.slice(0, -1))}>
-                Request previous page</button>}
+                Previous page</button>}
               {neighbors && neighbors.page.entries.length > 0 &&
                 neighbors.offset + neighbors.page.entries.length < neighbors.page.total &&
                 <button type="button" disabled={blocked}
                   onClick={() => void readNeighbors(neighbors.offset + neighbors.page.entries.length, neighbors.order,
-                    [...neighbors.previousOffsets, neighbors.offset])}>Request next page</button>}
+                    [...neighbors.previousOffsets, neighbors.offset])}>Next page</button>}
             </div>
             {neighbors && <div>
               <p>Reply received <time dateTime={new Date(neighbors.receivedAt).toISOString()}>
                 {new Date(neighbors.receivedAt).toLocaleString()}
-              </time>. Requested order: {neighborOrderLabels[neighbors.order]}. Reported total: {neighbors.page.total}; page offset: {neighbors.offset}.
-                Ages are seconds since heard when the repeater generated the reply; the reply may have been delayed.</p>
-              {neighbors.page.entries.length ? <ul className="repeater-neighbor-keys" aria-label="Reported nearby repeater keys">
-                {resolvedNeighbors.map((entry, index) => <li key={`${entry.publicKey}:${index}`}>
-                  <code>{entry.publicKey}</code> · {entry.secondsAgo}s · {entry.snrDb} dB
-                  {entry.matches.length === 1 ? ` · Saved contact: ${entry.matches[0].name}` : ' · Not in saved contacts'}
-                  {entry.matches.length === 1 && !mapPosition(entry.matches[0].position) ? ' · Position unavailable' : ''}
-                </li>)}
-              </ul> : <p>No entries were returned on this page.</p>}
+              </time> · {neighborOrderLabels[neighbors.order]} · Showing {neighbors.page.entries.length
+                ? `${neighbors.offset + 1}–${neighbors.offset + neighbors.page.entries.length}` : '0'} of {neighbors.page.total}</p>
+              {neighbors.page.entries.length ? <div className="neighbor-scroll">
+                <table aria-label="Reported neighbors">
+                  <thead><tr><th>Neighbor</th><th>Last heard at reply</th><th>Signal (SNR)</th><th>Identity</th></tr></thead>
+                  <tbody>{resolvedNeighbors.map((entry, index) => <tr key={`${entry.publicKey}:${index}`}>
+                    <td>{entry.matches.length === 1 ? entry.matches[0].name : 'Unknown neighbor'}
+                      {entry.matches.length === 1 && !mapPosition(entry.matches[0].position) && <small>Position unavailable</small>}
+                    </td>
+                    <td>{entry.secondsAgo}s ago</td><td>{entry.snrDb} dB</td>
+                    <td><details><summary>{entry.publicKey.slice(0, 8)}…</summary>
+                      <code>{entry.publicKey}</code>
+                      <small>{entry.matches.length === 1 ? 'Saved contact' : 'Not in saved contacts'}</small>
+                    </details></td>
+                  </tr>)}</tbody>
+                </table>
+                <p>Times are relative to the repeater’s reply, which may be delayed. A matching key does not prove identity.</p>
+              </div> : <p>No entries were returned on this page.</p>}
               {onMap && neighbors.page.entries.length > 0 && <button type="button" disabled={!mappableNeighbors.length} onClick={() => onMap({
                 title: `Reported neighbors of ${contact.displayName} (page offset ${neighbors.offset})`,
                 description: `Reply received ${new Date(neighbors.receivedAt).toLocaleString()} (browser time). Ages are at reply and may be delayed. ` +
@@ -446,7 +466,7 @@ export function RepeaterManagement({ session, messageSync, contact, radioKey, re
       </div>
       {!showLogin && <footer className="repeater-panel-footer">
         <button type="button" disabled={blocked} onClick={() => { setError(''); setEditingLogin(true) }}>Switch access</button>
-        <button type="button" disabled={blocked} onClick={endAccess}>End local repeater access</button>
+        <button type="button" disabled={blocked} onClick={endAccess} title="Clear access in this app without changing the repeater">End local session</button>
       </footer>}
   </section>
 }

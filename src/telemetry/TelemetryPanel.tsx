@@ -39,11 +39,10 @@ export function OwnTelemetry({ active, snapshot, session, radioBusy }: {
   session: TelemetrySession
   radioBusy: boolean
 }) {
-  const [open, setOpen] = useState(false)
-  return <details className="telemetry own-telemetry" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Radio telemetry</summary>
-    {open && active && <OwnTelemetryReader snapshot={snapshot} session={session} radioBusy={radioBusy} />}
-  </details>
+  return <section className="telemetry own-telemetry">
+    <h2>Radio telemetry</h2>
+    {active && <OwnTelemetryReader snapshot={snapshot} session={session} radioBusy={radioBusy} />}
+  </section>
 }
 
 function OwnTelemetryReader({ snapshot, session, radioBusy }: {

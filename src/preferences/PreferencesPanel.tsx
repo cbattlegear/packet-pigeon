@@ -19,7 +19,7 @@ type Props = {
   saveFailed: boolean
   update: <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => void
   wake: { supported: boolean; status: string }
-  notifications: { permission: NotificationPermission | 'unsupported'; error: string; request: () => void }
+  notifications: { permission: NotificationPermission | 'unsupported'; error: string; request: () => void; test: () => void }
 }
 
 export function PreferencesPanel({ preferences, saveFailed, update, wake, notifications }: Props) {
@@ -55,9 +55,9 @@ export function PreferencesPanel({ preferences, saveFailed, update, wake, notifi
           </select>
         </div>
       </fieldset>
-      <fieldset>
+      <fieldset id="notifications" tabIndex={-1}>
         <legend>Browser notifications</legend>
-        <p>Alerts work while the app is open. Sync to check for messages.</p>
+        <p>Keep Packet Pigeon open. Messages in the current chat alert only when the tab is hidden or the window loses focus.</p>
         <p role="status">Permission: {notifications.permission}. {notifications.permission === 'denied' && 'Change notification permission in your browser site settings.'}</p>
         <button type="button" disabled={notifications.permission !== 'default'} onClick={notifications.request}>Allow browser notifications</button>
         <label className="preference-check">
@@ -75,6 +75,16 @@ export function PreferencesPanel({ preferences, saveFailed, update, wake, notifi
             onChange={(event) => update('fullStorageAlerts', event.currentTarget.checked)} />
           Alert when radio contact or channel storage is full
         </label>
+        <label className="preference-check">
+          <input type="checkbox" checked={preferences.notificationPreviews}
+            onChange={(event) => update('notificationPreviews', event.currentTarget.checked)} />
+          Show message text in notifications
+        </label>
+        <label>Message chime · {preferences.alertVolume ? preferences.alertVolume + '%' : 'Off'}
+          <input type="range" min="0" max="100" step="5" value={preferences.alertVolume}
+            onChange={(event) => update('alertVolume', event.currentTarget.valueAsNumber)} />
+        </label>
+        <button type="button" disabled={notifications.permission !== 'granted'} onClick={notifications.test}>Test notification</button>
         {notifications.error && <p role="alert">{notifications.error}</p>}
       </fieldset>
       <fieldset>

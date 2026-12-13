@@ -24,3 +24,28 @@ export function messageAlert(data: RadioData, message: StoredMessage, ownName: s
   }
   return { conversationId: conversation.id, title: conversation.title }
 }
+
+export function pageFocused() {
+  return !document.hidden && document.hasFocus()
+}
+
+let audio: AudioContext | undefined
+export function playChime(volume: number) {
+  if (!volume || typeof AudioContext === 'undefined') return
+  try {
+    audio ??= new AudioContext()
+    if (audio.state === 'suspended') void audio.resume().catch(() => {})
+    const tone = audio.createOscillator()
+    const gain = audio.createGain()
+    const now = audio.currentTime
+    tone.frequency.value = 784
+    gain.gain.setValueAtTime(0, now)
+    gain.gain.linearRampToValueAtTime(volume / 500, now + 0.015)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35)
+    tone.connect(gain).connect(audio.destination)
+    tone.start()
+    tone.stop(now + 0.36)
+  } catch {
+    // Audio may be unavailable even when desktop notifications work.
+  }
+}

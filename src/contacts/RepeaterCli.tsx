@@ -770,9 +770,14 @@ export function RepeaterCli({ session, messageSync, radioKey, contactKey, name, 
       <NodeTerminal active={view === 'CLI'} name={name} commands={terminalCommands} history={history} now={now}
         ready={!disabled} pending={pending} onCommand={runTerminal} />
     </section>
-    {pending && view === 'Admin tools' && <p role="status">Sending to the radio…</p>}
-    {syncRequested && syncStatus.error && <p role="alert">{syncStatus.error}</p>}
-    {error && <p role="alert">{error}</p>}
+    <div className="repeater-command-feedback">
+      {pending && view === 'Admin tools' && <p role="status">Sending to the radio…</p>}
+      {syncRequested && syncStatus.error && <p role="alert">{syncStatus.error}</p>}
+      {error && <p role="alert">{error}</p>}
+      {view === 'Admin tools' && latest && !pending && !error &&
+        <p role="status">{latest.description} · {latest.reply ? 'Reply received' : now >= latest.deadline
+          ? 'Reply timed out' : latest.unconfirmed ? 'Send status unknown' : 'Awaiting reply'}</p>}
+    </div>
     <details className="repeater-command-activity" ref={activity}>
       <summary>Command activity{view === 'Admin tools' && latest && <span className="repeater-activity-latest">
         {latest.reply ? `Reply: ${latest.reply.text.split('\n')[0] || '(empty)'}`

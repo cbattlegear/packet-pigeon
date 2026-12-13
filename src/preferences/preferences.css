@@ -66,3 +66,6 @@
   color: var(--muted);
   font-size: 0.875rem;
 }
+
+#notifications:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; }
+#notifications input[type=range] { vertical-align: middle; margin: 0 10px; max-width: 45%; }

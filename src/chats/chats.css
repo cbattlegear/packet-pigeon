@@ -216,12 +216,13 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 38px;
+  padding: 0 12px;
   height: 38px;
   border-radius: var(--radius-control);
   color: var(--on-accent);
   background: var(--accent);
-  font-size: 1.35rem;
+  font-size: .875rem;
+  font-weight: 600;
 }
 
 .chat-new select {
@@ -918,3 +919,12 @@
   .chat-workspace .conversation-list { max-height: 36dvh; }
   .chat-conversation-list { max-height: none; overflow-y: visible; }
 }
+
+.chat-workspace .chat-contact { font: inherit; color: inherit; padding: 0; border: 0; background: transparent; overflow-wrap: anywhere; text-align: left; }
+.chat-contact:hover { text-decoration: underline; }
+.chat-options > summary { padding: 8px; list-style: none; cursor: pointer; }
+.chat-options[open] > summary { background: var(--selection); }
+.chat-options > div { position: absolute; right: var(--page-gutter); top: calc(100% - 4px); display: grid; gap: 12px; padding: 16px; width: min(290px, 92vw); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); box-shadow: 0 8px 22px #0002; max-height: 60vh; overflow: auto; }
+.chat-options .chat-retry-settings .chat-tool-panel { position: static; width: auto; box-shadow: none; padding: 6px; }
+.offline-draft { font-size: .8125rem; color: var(--muted); margin-bottom: 6px; }
+.chat-workspace .offline-draft button { padding: 4px; border: 0; background: none; color: var(--accent-text); text-decoration: underline; }

@@ -14,6 +14,9 @@ export type AppPreferences = {
   chatPreviews: boolean
   pathMetadata: boolean
   regionMetadata: boolean
+  notificationPreviews: boolean
+  alertVolume: number
+  alertPromptDismissed: boolean
   syncedMessageAlerts: boolean
   discoveredContactAlerts: boolean
   fullStorageAlerts: boolean
@@ -23,6 +26,7 @@ export const defaultPreferences: AppPreferences = {
   appearance: 'system', language: 'system', clock: 'system',
   saveDrafts: true, oldestUnread: false, keepScreenOn: false, composerAutofocus: false,
   chatPreviews: true, pathMetadata: true, regionMetadata: true,
+  notificationPreviews: true, alertVolume: 0, alertPromptDismissed: false,
   syncedMessageAlerts: false,
   discoveredContactAlerts: false, fullStorageAlerts: false,
 }
@@ -35,7 +39,7 @@ export function parseAppPreferences(json: string | null): AppPreferences {
     if (typeof stored !== 'object' || stored === null) return defaultPreferences
 
     const values = stored as Partial<Record<keyof AppPreferences, unknown>>
-    type BooleanPreference = Exclude<keyof AppPreferences, 'appearance' | 'clock' | 'language'>
+    type BooleanPreference = Exclude<keyof AppPreferences, 'appearance' | 'clock' | 'language' | 'alertVolume'>
     const enabled = (key: BooleanPreference) => {
       const value = values[key]
       return typeof value === 'boolean' ? value : defaultPreferences[key]
@@ -53,6 +57,10 @@ export function parseAppPreferences(json: string | null): AppPreferences {
       chatPreviews: enabled('chatPreviews'),
       pathMetadata: enabled('pathMetadata'),
       regionMetadata: enabled('regionMetadata'),
+      notificationPreviews: enabled('notificationPreviews'),
+      alertPromptDismissed: enabled('alertPromptDismissed'),
+      alertVolume: typeof values.alertVolume === 'number' && values.alertVolume >= 0 && values.alertVolume <= 100
+        ? values.alertVolume : defaultPreferences.alertVolume,
       syncedMessageAlerts: enabled('syncedMessageAlerts'),
       discoveredContactAlerts: enabled('discoveredContactAlerts'),
       fullStorageAlerts: enabled('fullStorageAlerts'),

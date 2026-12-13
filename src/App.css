@@ -330,3 +330,14 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
   .conversation-pane .state-message, .section-pane .state-message { min-height: 220px; }
   .status-bar { padding: 8px 16px; }
 }
+
+.connection-area { display: flex; gap: 8px; align-items: center; }
+.connection-area .workspace-menu { min-width: 0; }
+.alert-bell { position: relative; display: grid; place-items: center; width: 38px; height: 38px; flex: none; color: var(--ink); border: 0; background: transparent; cursor: pointer; }
+.alert-bell:hover { background: var(--hover-surface); }
+.alert-bell span { position: absolute; top: -2px; right: -3px; padding: 1px 5px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-size: .7rem; }
+.alert-invite { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 16px; background: var(--selection); font-size: .875rem; }
+.alert-invite button, .diagnostic-nav button { cursor: pointer; color: var(--accent-text); padding: 6px 10px; border-radius: var(--radius-control); background: var(--surface); border: 1px solid var(--control-border); }
+
+.diagnostic-nav { display: flex; gap: 6px; flex-wrap: wrap; padding: 12px var(--page-gutter); border-bottom: 1px solid var(--border); }
+.diagnostic-nav button[aria-pressed=true] { background: var(--selection); border-color: var(--accent); }

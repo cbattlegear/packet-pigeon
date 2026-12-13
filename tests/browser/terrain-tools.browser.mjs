@@ -21,7 +21,7 @@ test('Tools puts the calculator first and returns to it after picking a point on
   const map = page.getByRole('region', { name: 'Node and terrain map' })
   await map.waitFor()
   await openWorkspaceMenu(page, 'More')
-  await page.getByRole('link', { name: 'Tools', exact: true }).click()
+  await page.getByRole('link', { name: 'Terrain & coverage', exact: true }).click()
   const calculator = page.getByRole('region', { name: 'Line of sight and coverage' })
   await calculator.waitFor()
   assert.ok(await calculator.evaluate((element) => element.getBoundingClientRect().top < innerHeight / 2))

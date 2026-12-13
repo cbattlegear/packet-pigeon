@@ -39,9 +39,8 @@ confirmations for radio reboot and factory reset.
 
 ## Telemetry
 
-Open **Diagnostics → Radio telemetry** for the connected radio's readings, or
-**Contact telemetry** in a contact's details for remote readings. Expand
-either view to see the latest saved sample and when it arrived. Refresh
+Open **Diagnostics → Telemetry** for the connected radio's readings, or
+**Contact telemetry** in a contact's details for remote readings. Open the view to see the latest saved sample and when it arrived. Refresh
 explicitly or enable polling once a minute. Polling stops when the view
 closes, the tab becomes hidden, or a request fails.
 
@@ -51,7 +50,7 @@ browser's per-radio cache and can be viewed offline.
 
 ## Received packet diagnostics
 
-Open **Diagnostics** and start capture with a connected companion radio.
+Open **Diagnostics → Packet capture** and start capture with a connected companion radio.
 Capture listens to the radio's RX-log pushes without issuing commands. It
 keeps the newest 500 entries for one radio in the current tab, including
 while you use other sections. Stop capture to pause it or clear the log.
@@ -78,7 +77,9 @@ route on the map. Missing or ambiguous coordinates leave gaps. Saved chat
 receipts provide path counts and hash widths. Live channel observations may
 match more than one queued receipt.
 
-From **Diagnostics → Path tracing**, enter a route or append known repeaters.
+From **Diagnostics → Path trace**, append known repeaters in route order
+or choose **Manual entry (advanced)** to enter hashes. Changing the hash width
+recalculates the route for selected repeaters.
 From **Map**, select repeaters, add them in order, and choose **Review map
 trace**. The final repeater must be audible directly. Confirm that before
 sending. Tracing works over USB, Bluetooth, or a local network connection and uses 1-, 2-, or
@@ -167,7 +168,7 @@ in-app search. Node publishing and removal use the official MeshCore workflows.
 Imported snapshots stay in the current visit and can be reopened offline from
 the saved file.
 
-Use **Tools** to enter coordinates, pick points on the map, or use a
+Use **Terrain & coverage** to enter coordinates, pick points on the map, or use a
 repeater from the node list. Calculating sends sample coordinates to Open-Meteo,
 which serves Copernicus DEM elevation data. Coverage classifies sampled points
 in twelve directions and is a geometric estimate. It includes Earth curvature
