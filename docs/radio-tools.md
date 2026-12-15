@@ -77,9 +77,15 @@ route on the map. Missing or ambiguous coordinates leave gaps. Saved chat
 receipts provide path counts and hash widths. Live channel observations may
 match more than one queued receipt.
 
-From **Diagnostics → Path trace**, append known repeaters in route order
-or choose **Manual entry (advanced)** to enter hashes. Changing the hash width
-recalculates the route for selected repeaters.
+In **Diagnostics → Path trace**, click repeater pins in order. Numbered pins
+show hop positions. The list also includes repeaters without coordinates.
+Choose **Manual entry (advanced)** to enter hashes instead.
+
+**Use reverse return path** adds the return hops before sending. For example,
+A → B → C becomes A → B → C → B → A. The preview shows the complete route.
+Editing or resetting the route does not transmit. Confirm you can hear the
+last hop and choose **Send trace** when ready.
+
 From **Map**, select repeaters, add them in order, and choose **Review map
 trace**. The final repeater must be audible directly. Confirm that before
 sending. Tracing works over USB, Bluetooth, or a local network connection and uses 1-, 2-, or

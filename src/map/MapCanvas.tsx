@@ -16,8 +16,12 @@ import 'leaflet/dist/leaflet.css'
 
 export type TileProblem = 'partial' | 'unavailable' | null
 
-type MapCanvasProps = {
-  nodes: readonly MapNode[]
+type Pin = Pick<MapNode, 'publicKey' | 'name' | 'position' | 'role'>
+
+type MapCanvasProps<T extends Pin> = {
+  nodes: readonly T[]
+  traceKeys?: readonly string[]
+  fitRequest?: number
   selectedKey: string | null
   self: Coordinates | null
   focus: Coordinates | readonly Coordinates[] | null
@@ -26,7 +30,7 @@ type MapCanvasProps = {
   layers: readonly CoverageLayer[]
   displayPath: MapPath | null
   pathOnly?: boolean
-  onSelect: (node: MapNode) => void
+  onSelect: (node: T) => void
   onPick: (point: Coordinates) => void
   tileRetry: number
   onTileProblem: (problem: TileProblem) => void
@@ -98,13 +102,14 @@ function applyMapFocus(
   return true
 }
 
-export function MapCanvas({
-  nodes, selectedKey, self, focus, picking, profile, layers, displayPath, pathOnly = false, onSelect, onPick, tileRetry, onTileProblem,
-}: MapCanvasProps) {
+export function MapCanvas<T extends Pin>({
+  nodes, traceKeys, fitRequest, selectedKey, self, focus, picking, profile, layers, displayPath, pathOnly = false, onSelect, onPick, tileRetry, onTileProblem,
+}: MapCanvasProps<T>) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
   const tileLayerRef = useRef<TileLayer | null>(null)
   const pendingFocusRef = useRef<Coordinates | readonly Coordinates[] | null>(focus)
+  const traceFocus = useRef(traceKeys ? focus : null)
   const pathOnlyRef = useRef(pathOnly)
   const pathPinsRef = useRef<CircleMarker[]>([])
 
@@ -122,8 +127,9 @@ export function MapCanvas({
     const observer = new ResizeObserver(() => {
       if (!viewport.clientWidth || !viewport.clientHeight) return
       syncPathTooltipMaxWidth(viewport)
-      if (pendingFocusRef.current) {
-        if (applyMapFocus(map, viewport, pendingFocusRef.current, pathOnlyRef.current, pathPinsRef.current)) {
+      const target = pendingFocusRef.current ?? traceFocus.current
+      if (target) {
+        if (applyMapFocus(map, viewport, target, pathOnlyRef.current, pathPinsRef.current)) {
           pendingFocusRef.current = null
         }
       } else {
@@ -169,8 +175,9 @@ export function MapCanvas({
   }, [])
 
   useEffect(() => {
+    traceFocus.current = traceKeys ? focus : null
     pathOnlyRef.current = pathOnly
-  }, [pathOnly])
+  }, [pathOnly, traceKeys, focus])
 
   useEffect(() => {
     const map = mapRef.current
@@ -215,7 +222,7 @@ export function MapCanvas({
     if (applyMapFocus(map, viewport, focus, pathOnlyRef.current, pathPinsRef.current)) {
       pendingFocusRef.current = null
     }
-  }, [focus])
+  }, [focus, fitRequest])
 
   useEffect(() => {
     const map = mapRef.current
@@ -297,7 +304,7 @@ export function MapCanvas({
       if (!map) return
       const bounds = map.getBounds().pad(0.15)
       const zoom = map.getZoom()
-      const cells = new Map<string, { node: MapNode; position: LatLngExpression }[]>()
+      const cells = new Map<string, { node: T; position: LatLngExpression }[]>()
       for (const node of nodes) {
         if (!mapPosition(node.position) || !bounds.contains(point(node.position))) continue
         const position = point(node.position)
@@ -311,18 +318,22 @@ export function MapCanvas({
       for (const group of cells.values()) {
         if (group.length === 1) {
           const [{ node, position }] = group
+          const hops = traceKeys?.flatMap((key, i) => key === node.publicKey ? [i + 1] : [])
+          const size = traceKeys ? 22 : 16
           const selected = node.publicKey === selectedKey
           const pin = marker(position, {
             title: node.name,
-            icon: divIcon({ className: `node-pin node-role-${node.role}${selected ? ' node-pin--selected' : ''}`, iconSize: [16, 16] }),
+            icon: hops?.length
+              ? divIcon({ className: 'trace-pin', html: hops.join('·'), iconSize: [hops.length > 1 ? 46 : 26, 26] })
+              : divIcon({ className: `node-pin node-role-${node.role}${selected ? ' node-pin--selected' : ''}`, iconSize: [size, size] }),
           }).on('click', () => {
             if (picking && mapPosition(node.position)) onPick(node.position)
             else onSelect(node)
           }).addTo(overlay)
-          if (selected) {
+          if (selected || traceKeys) {
             const label = document.createElement('span')
             label.textContent = node.name
-            pin.bindTooltip(label, { permanent: true, direction: 'right', offset: [8, 0], className: 'map-pin-label' })
+            pin.bindTooltip(label, { permanent: selected, direction: 'right', offset: [8, 0], className: 'map-pin-label' })
           }
         } else {
           const bounds = latLngBounds(group.map(({ position }) => position))
@@ -347,7 +358,7 @@ export function MapCanvas({
       map.off('moveend', draw)
       overlay.remove()
     }
-  }, [nodes, selectedKey, self, pathOnly, onSelect, picking, onPick])
+  }, [nodes, traceKeys, selectedKey, self, pathOnly, onSelect, picking, onPick])
 
   useEffect(() => {
     const map = mapRef.current
@@ -386,7 +397,7 @@ export function MapCanvas({
       className="node-map"
       data-picking={picking || undefined}
       role="region"
-      aria-label="Node and terrain map"
+      aria-label={traceKeys ? 'Trace repeater map' : 'Node and terrain map'}
     />
   )
 }
