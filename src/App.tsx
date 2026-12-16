@@ -549,7 +549,7 @@ function App() {
                 radioBusy={messageStatus.syncing || directStatus.activeId !== null} />
             </div>
             <div hidden={diagnostic !== 'Path trace'}>
-              <TraceWorkspace active={activeSection === 'Diagnostics'} snapshot={snapshot} session={session}
+              <TraceWorkspace active={activeSection === 'Diagnostics' && diagnostic === 'Path trace'} snapshot={snapshot} session={session}
                 nodes={knownPathNodes} mapSelection={mapTrace} mapRequest={mapTraceRequest} onMap={showPathOnMap} />
             </div>
             <div hidden={diagnostic !== 'Packet capture'}>

@@ -77,3 +77,36 @@
 :is(.path-details, .trace-workspace) [role='alert'] {
   color: var(--error);
 }
+
+.trace-layout { display: grid; gap: 16px; align-items: start; min-width: 0; }
+.trace-layout:has(.trace-map, .trace-empty) { grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem); }
+.trace-map, .trace-workspace form, .trace-add label { min-width: 0; }
+.trace-map .node-map.leaflet-container { height: clamp(22rem, 55svh, 44rem); border-radius: 8px; }
+.trace-map .path-actions { justify-content: space-between; margin-top: 8px; font-size: .875rem; }
+.trace-map .trace-pin {
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  font-size: 12px;
+  background: #6047a6;
+  border: 2px solid white;
+  color: white;
+  font-weight: 700;
+}
+.trace-layout fieldset { font-size: .925rem; }
+.trace-settings { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.trace-settings label { min-width: 0; }
+.trace-preview { color: var(--accent-text); font-weight: 600; }
+.trace-workspace fieldset li button { float: right; padding: 3px 8px; font-size: .85rem; }
+.trace-workspace fieldset li::after { content: ""; display: block; clear: both; }
+.trace-map .leaflet-marker-icon:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.trace-add select { width: 100%; }
+.trace-empty { padding: 24px; background: var(--canvas); border-radius: 8px; }
+.trace-add label { flex: 1 1 12rem; }
+.trace-workspace fieldset ol { margin: 0; padding-left: 1.6rem; max-height: 15rem; overflow-y: auto; }
+.trace-workspace fieldset li { padding: 4px; }
+.trace-workspace fieldset button[type=submit]:enabled { color: var(--on-accent); background: var(--accent); }
+@media (max-width: 800px) {
+  .trace-layout:has(.trace-map, .trace-empty), .trace-settings { grid-template-columns: minmax(0, 1fr); }
+  .trace-map .node-map.leaflet-container { height: 38svh; min-height: 15rem; }
+}
