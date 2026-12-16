@@ -53,6 +53,33 @@ function rxPushPayload(snrQuarterDb, rssiByte, headerByte, encodedPathLen, hopBy
   return Uint8Array.of(snrQuarterDb & 0xff, rssiByte & 0xff, headerByte, encodedPathLen, ...hopBytes, ...payloadBytes)
 }
 
+test('counts only matching repeated floods during the sending session', async () => {
+  const correlator = new ReceiptPathCorrelator()
+  const secret = secretBytes()
+  let repeats = 0
+  const send = { index: 0, timestamp: 123, text: 'Base: hello', sentAt: 1000, onRepeat: () => repeats++ }
+  correlator.trackSend(send, secret)
+  const payload = encryptGroupText(secret, send.timestamp, send.text)
+  const hear = (bytes = payload, hops = [1], header = 0x15, now = 2000) =>
+    correlator.recordRxPush(rxPushPayload(20, 190, header, hops.length, hops, bytes), now)
+  await hear(payload, [])
+  await hear(payload, [1], 0x16)
+  await hear(encryptGroupText(secret, 124, send.text))
+  await hear(encryptGroupText(secret, 123, 'Other: hello'))
+  await hear(encryptGroupText(secret, 123, send.text, 4))
+  await hear(encryptGroupText(new Uint8Array(16).fill(2), 123, send.text))
+  assert.equal(repeats, 0)
+  await hear()
+  await hear(payload, [1, 2, 3])
+  assert.equal(repeats, 2)
+  await hear(payload, [2], 0x15, 121001)
+  correlator.trackSend({ ...send, sentAt: 122000 }, secret)
+  const pending = hear(payload, [3], 0x15, 122001)
+  correlator.clearAll()
+  await pending
+  assert.equal(repeats, 2)
+})
+
 test('leaves direct-text and channel-data hop hashes unset without an occurrence identifier', async () => {
   const ownPublicKey = 'ab'.repeat(32)
   const senderPrefix = 'cd0102030405'
