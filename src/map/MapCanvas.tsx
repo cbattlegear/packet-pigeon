@@ -112,6 +112,7 @@ export function MapCanvas<T extends Pin>({
   const traceFocus = useRef(traceKeys ? focus : null)
   const pathOnlyRef = useRef(pathOnly)
   const pathPinsRef = useRef<CircleMarker[]>([])
+  const focusedTraceKey = useRef<string | null>(null)
 
   useEffect(() => {
     if (!container.current) return
@@ -300,6 +301,12 @@ export function MapCanvas<T extends Pin>({
     const map = mapRef.current
     if (!map || pathOnly) return
     const overlay = layerGroup().addTo(map)
+    const tracePins = new Map<Element, string>()
+    function rememberFocus() {
+      const active = document.activeElement
+      focusedTraceKey.current = active ? tracePins.get(active) ?? null : null
+      tracePins.clear()
+    }
     function draw() {
       if (!map) return
       const bounds = map.getBounds().pad(0.15)
@@ -314,7 +321,10 @@ export function MapCanvas<T extends Pin>({
         group.push({ node, position })
         cells.set(cell, group)
       }
+      if (tracePins.size) rememberFocus()
       overlay.clearLayers()
+      const restoreKey = focusedTraceKey.current
+      focusedTraceKey.current = null
       for (const group of cells.values()) {
         if (group.length === 1) {
           const [{ node, position }] = group
@@ -334,6 +344,17 @@ export function MapCanvas<T extends Pin>({
             const label = document.createElement('span')
             label.textContent = node.name
             pin.bindTooltip(label, { permanent: selected, direction: 'right', offset: [8, 0], className: 'map-pin-label' })
+          }
+          const element = pin.getElement()
+          if (traceKeys && element) {
+            tracePins.set(element, node.publicKey)
+            element.setAttribute('aria-label', node.name)
+            element.addEventListener('keydown', (event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              if (!event.repeat) onSelect(node)
+            })
+            if (node.publicKey === restoreKey) element.focus({ preventScroll: true })
           }
         } else {
           const bounds = latLngBounds(group.map(({ position }) => position))
@@ -356,6 +377,7 @@ export function MapCanvas<T extends Pin>({
     map.on('moveend', draw)
     return () => {
       map.off('moveend', draw)
+      rememberFocus()
       overlay.remove()
     }
   }, [nodes, traceKeys, selectedKey, self, pathOnly, onSelect, picking, onPick])
