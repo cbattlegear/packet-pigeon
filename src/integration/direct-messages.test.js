@@ -30,8 +30,8 @@ class FixtureSource {
     this.sends.push(send)
     return this.onSend(send)
   }
-  async sendChannel(sender, index, channel, senderName, timestamp, text, scope) {
-    const send = { sender, index, channel, senderName, timestamp, text, scope }
+  async sendChannel(sender, index, channel, senderName, timestamp, text, scope, onRepeat) {
+    const send = { sender, index, channel, senderName, timestamp, text, scope, onRepeat }
     this.channelSends.push(send)
     return this.onChannelSend(send)
   }
@@ -489,14 +489,16 @@ test('channel messages are saved before radio acceptance and resends preserve th
   const storage = await openStorage()
   await storage.update(key, { channels: [{ index: 0, name: 'Public' }] })
   await direct.load(publicKey)
-  source.onChannelSend = async () => {
+  source.onChannelSend = async ({ onRepeat }) => {
     const data = await storage.read(key)
     assert.equal(data.messages.at(-1).channelOutgoing.status, 'sending')
+    onRepeat()
   }
   assert.equal(await direct.sendChannel(key, 0, 'Public', 'Hello'), true)
   await waitFor(() => direct.getSnapshot().activeId === null)
   let data = await storage.read(key)
   assert.equal(data.messages[0].channelOutgoing.status, 'accepted')
+  assert.equal(data.messages[0].channelOutgoing.heardRepeats, 1)
   assert.equal(data.messages[0].outgoing, undefined)
   assert.deepEqual(source.channelSends.map(({ channel, senderName, text }) => ({ channel, senderName, text })),
     [{ channel: 'Public', senderName: 'Pigeon', text: 'Hello' }])

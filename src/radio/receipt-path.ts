@@ -22,6 +22,22 @@ const maxBufferedPackets = 64
 const packetTtlMs = 120_000
 const decoder = new TextDecoder()
 
+type RecentSend = {
+  index: number
+  timestamp: number
+  text: string
+  sentAt: number
+  onRepeat: () => void
+}
+
+async function channelText(cipher: ChannelCipher, payload: Uint8Array) {
+  const plain = await cipher.decrypt(payload)
+  if (!plain || plain.length < 5) return null
+  const timestamp = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true)
+  const end = plain.indexOf(0, 5)
+  return { timestamp, textType: plain[4] >> 2, text: decoder.decode(plain.subarray(5, end < 0 ? undefined : end)) }
+}
+
 function matchesRoute(packet: BufferedRxPacket, pathLength: number) {
   if (pathLength === 0xff) {
     return packet.routeCode === 2 || packet.routeCode === 3
@@ -38,6 +54,7 @@ export class ReceiptPathCorrelator {
   private readonly secrets = new Map<number, Uint8Array>()
   private readonly ciphers = new Map<number, Promise<ChannelCipher | null>>()
   private readonly packets: BufferedRxPacket[] = []
+  private sends: RecentSend[] = []
 
   setRadio(publicKey: string) {
     const normalized = publicKey.toLowerCase()
@@ -48,6 +65,7 @@ export class ReceiptPathCorrelator {
   }
 
   clearSecrets() {
+    this.sends = []
     for (const secret of this.secrets.values()) secret.fill(0)
     this.secrets.clear()
     this.ciphers.clear()
@@ -60,6 +78,7 @@ export class ReceiptPathCorrelator {
   }
 
   setChannelSecret(index: number, secret: Uint8Array | null) {
+    this.sends = this.sends.filter((send) => send.index !== index)
     this.secrets.get(index)?.fill(0)
     this.secrets.delete(index)
     this.ciphers.delete(index)
@@ -73,6 +92,26 @@ export class ReceiptPathCorrelator {
     for (const { index, secret } of entries) {
       this.setChannelSecret(index, secret)
     }
+  }
+
+  trackSend(send: RecentSend, secret: Uint8Array) {
+    if (!this.secrets.get(send.index)?.every((byte, i) => byte === secret[i])) {
+      this.setChannelSecret(send.index, secret)
+    }
+    if (!this.secrets.has(send.index)) return
+    this.prune(send.sentAt)
+    if (this.sends.length >= maxBufferedPackets) this.sends.shift()
+    this.sends.push(send)
+  }
+
+  private async matchRepeat(index: number, payload: Uint8Array, candidates: RecentSend[]) {
+    const cipher = await this.getCipher(index)
+    if (!cipher) return
+    const decoded = await channelText(cipher, payload)
+    if (decoded?.textType !== 0) return
+    const send = candidates.find((entry) => entry.index === index && entry.timestamp === decoded.timestamp
+      && entry.text === decoded.text)
+    if (send && this.sends.includes(send)) send.onRepeat()
   }
 
   recordRxPush(pushPayload: Uint8Array, now = Date.now(), options?: { snrDb?: number | null }) {
@@ -96,6 +135,13 @@ export class ReceiptPathCorrelator {
       payload: packet.payload,
       snrDb: options?.snrDb !== undefined ? options.snrDb : packet.snrDb,
     })
+
+    // Count each received flood once, independently of queued receipt consumption.
+    if (!this.sends.length || packet.header.routeCode > 1 || !packet.path.count) return
+    const candidates = this.sends.slice()
+    const payload = packet.payload
+    return Promise.all(Array.from(new Set(candidates.map((send) => send.index)), (index) =>
+      this.matchRepeat(index, payload, candidates).catch(() => undefined)))
   }
 
   async match(
@@ -115,14 +161,9 @@ export class ReceiptPathCorrelator {
     if (!cipher) return null
     const matches: BufferedRxPacket[] = []
     for (const candidate of candidates) {
-      const plain = await cipher.decrypt(candidate.payload)
-      if (!plain || plain.length < 5) continue
-      const timestamp = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(0, true)
-      const textType = plain[4] >> 2
-      if (timestamp !== receipt.senderTimestamp || textType !== receipt.textType) continue
-      const end = plain.indexOf(0, 5)
-      const text = decoder.decode(plain.subarray(5, end < 0 ? undefined : end))
-      if (text === receipt.text) matches.push(candidate)
+      const decoded = await channelText(cipher, candidate.payload)
+      if (decoded && decoded.timestamp === receipt.senderTimestamp && decoded.textType === receipt.textType
+        && decoded.text === receipt.text) matches.push(candidate)
     }
     return this.consumeChannelMatch(matches, receipt.snrDb)
   }
@@ -148,6 +189,7 @@ export class ReceiptPathCorrelator {
   }
 
   private prune(now: number) {
+    while (this.sends.length && now - this.sends[0].sentAt > packetTtlMs) this.sends.shift()
     while (this.packets.length && now - this.packets[0].receivedAt > packetTtlMs) {
       this.packets.shift()
     }
