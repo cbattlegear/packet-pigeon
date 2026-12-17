@@ -76,7 +76,9 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
           else {
             const stats = new Uint8Array(56)
             const view = new DataView(stats.buffer)
-            view.setUint16(0, 3900, true)
+            view.setUint16(0, 3683, true)
+            view.setUint32(16, 1023, true)
+            view.setUint32(20, 424785, true)
             view.setUint32(24, 12, true)
             view.setUint32(28, 34, true)
             view.setUint32(32, 56, true)
@@ -231,14 +233,17 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
     .evaluate((heading) => document.activeElement === heading))
   assert.equal(await page.evaluate(() => window.radioChanges.length), 5)
   await page.getByRole('button', { name: 'Request status' }).click()
-  await page.getByText('3900 mV').waitFor()
+  await page.getByText('57% (3.683 V)').waitFor()
   await panel.getByRole('button', { name: 'Contact details', exact: true }).click()
   await panel.waitFor({ state: 'hidden' })
   await manage.click()
-  await panel.getByText('3900 mV', { exact: true }).waitFor()
+  await panel.getByText('57% (3.683 V)', { exact: true }).waitFor()
   await page.getByText('Detailed packet statistics', { exact: true }).click()
   const details = page.locator('details').filter({ has: page.getByText('Detailed packet statistics', { exact: true }) }).last()
-  for (const value of ['56 / 12', '78 / 34', '9 / 10', '0x0023', '222 seconds', '333']) {
+  await panel.getByText('4d 21h 59m 45s', { exact: true }).waitFor()
+  await panel.getByText('17m 3s', { exact: true }).waitFor()
+  assert.equal(await details.locator('p').count(), 0)
+  for (const value of ['56 / 12', '78 / 34', '9 / 10', '0x0023', '3m 42s', '333']) {
     await details.getByText(value, { exact: true }).waitFor()
   }
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
@@ -372,7 +377,7 @@ test('saves a selected repeater route, confirms CLI access and guards a zero-hop
   await logIn.click()
   await panel.getByText(/Login reported guest access/).waitFor()
   await panel.getByRole('button', { name: 'Request status', exact: true }).click()
-  await panel.getByText('0 mV', { exact: true }).waitFor()
+  await panel.getByText('Unavailable', { exact: true }).waitFor()
   assert.deepEqual(await page.evaluate((before) => window.radioChanges.slice(before).map(([code]) => code), beforeTimeout),
     [26, 26, 50, 50])
 })

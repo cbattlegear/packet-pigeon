@@ -41,6 +41,21 @@ const neighborOrderLabels: Record<RepeaterNeighborOrder, string> = {
 const views = ['Overview', 'Neighbors', 'Access', 'Admin tools', 'CLI'] as const
 type View = (typeof views)[number]
 
+function duration(seconds: number) {
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor(seconds / 3600) % 24
+  const minutes = Math.floor(seconds / 60) % 60
+  const rest = seconds % 60
+  return [days && `${days}d`, hours && `${hours}h`, minutes && `${minutes}m`, rest && `${rest}s`]
+    .filter(Boolean).join(' ') || '0s'
+}
+
+function batteryLabel(mv: number) {
+  if (!mv) return 'Unavailable'
+  const percent = Math.min(100, Math.max(0, Math.round((mv - 3000) / 1200 * 100)))
+  return `${percent}% (${(mv / 1000).toFixed(3)} V)`
+}
+
 export function RepeaterManagement({ directoryHidden, toggleDirectory, session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
   const [editingLogin, setEditingLogin] = useState(false)
   const [view, setView] = useState<View>('Overview')
@@ -337,26 +352,23 @@ export function RepeaterManagement({ directoryHidden, toggleDirectory, session, 
             {status && <>
               <p>Last reply <time dateTime={new Date(refreshedAt).toISOString()}>{new Date(refreshedAt).toLocaleString()}</time></p>
               <dl className="repeater-status-grid">
-                <div><dt>Battery</dt><dd>{status.batteryMv} mV</dd></div>
-                <div><dt>Uptime</dt><dd>{status.uptime} seconds</dd></div>
+                <div><dt>Battery</dt><dd title="Estimated from 3.0 V empty to 4.2 V full">{batteryLabel(status.batteryMv)}</dd></div>
+                <div><dt>Uptime</dt><dd>{duration(status.uptime)}</dd></div>
                 <div><dt>Outbound queue</dt><dd>{status.queue}</dd></div>
                 <div><dt>Noise floor / last RSSI / last SNR</dt><dd>{status.noiseFloor} / {status.rssi} dBm / {status.snr} dB</dd></div>
                 <div><dt>Packets received / sent</dt><dd>{status.received} / {status.sent}</dd></div>
-                <div><dt>Transmit airtime</dt><dd>{status.txAir} seconds</dd></div>
+                <div><dt>Transmit airtime</dt><dd>{duration(status.txAir)}</dd></div>
               </dl>
               <details>
                 <summary>Detailed packet statistics</summary>
-                <p>Reported counters may reset or wrap. Field meanings vary by firmware.</p>
                 <dl>
                   <dt>Flood packets received / sent</dt><dd>{status.floodReceived} / {status.floodSent}</dd>
                   <dt>Direct packets received / sent</dt><dd>{status.directReceived} / {status.directSent}</dd>
                   <dt>Duplicate direct / flood packets</dt><dd>{status.directDuplicates} / {status.floodDuplicates}</dd>
                   <dt>Error/event field</dt><dd>0x{status.errorEvents.toString(16).padStart(4, '0')}</dd>
-                  <dt>Receive airtime</dt><dd>{status.rxAir === null ? 'Not included or incomplete' : `${status.rxAir} seconds`}</dd>
-                  <dt>Receive errors</dt><dd>{status.receiveErrors === null ? 'Not included or incomplete' : status.receiveErrors}</dd>
+                  <dt>Receive airtime</dt><dd>{status.rxAir === null ? '—' : duration(status.rxAir)}</dd>
+                  <dt>Receive errors</dt><dd>{status.receiveErrors ?? '—'}</dd>
                 </dl>
-                <p>In repeater v1.14.1 the error/event field is a bitmask; older firmware may report a different value.
-                  Receive errors depend on the radio driver. Zero does not prove that no errors occurred.</p>
               </details>
             </>}
           </section>
