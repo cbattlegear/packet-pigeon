@@ -13,6 +13,7 @@ export type RemoteNodeClient = { prefix: string; permissions: number; role: Remo
 type PushSubscription = (listener: (push: CompanionPush) => void) => () => void
 type Reply<T> = { value: T } | { error: unknown } | null
 class RemoteLoginRejected extends Error {}
+class RemoteReplyTimeout extends Error {}
 export class RemoteLoginUnconfirmed extends Error {}
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -66,7 +67,7 @@ async function requestWithPush<T>(link: SerialLink, command: Uint8Array, subscri
       Math.max(timeout?.minimumMs ?? 1_000, sent.timeoutMs + (timeout?.marginMs ?? 0))))
     const result = await reply
     signal.throwIfAborted()
-    if (!result) throw new Error('No reply arrived before the deadline. Check the node’s range, route, and access settings.')
+    if (!result) throw new RemoteReplyTimeout('No reply arrived before the deadline. Check the node’s range, route, and access settings.')
     if ('error' in result) throw result.error
     return result.value
   } catch (error) {
@@ -101,8 +102,12 @@ export async function loginRemoteNode(link: SerialLink, publicKey: string, passw
     try {
       return await requestWithPush(link, command, subscribe, signal,
         (push, { route }) => parseRemoteLogin(push, publicKey, route),
-        (cause) => new RemoteLoginUnconfirmed('The login reply is unconfirmed. Reconnect before trying this node again. A late reply is still possible after reconnecting.',
-          { cause }))
+        (cause) => {
+          const message = cause instanceof RemoteReplyTimeout
+            ? 'No login reply received. Check the route and password, then verify the radio clock in Settings. Reconnect before trying again.'
+            : 'The login reply is unconfirmed. Reconnect before trying this node again. A late reply is still possible after reconnecting.'
+          return new RemoteLoginUnconfirmed(message, { cause })
+        }, { minimumMs: 10_000, marginMs: 5_000 })
     } finally { command.fill(0) }
   } finally { bytes.fill(0) }
 }
