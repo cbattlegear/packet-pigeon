@@ -442,9 +442,11 @@ function ContactBrowser({ onMessage, radioKey, radioContext, cacheError, retryCa
             onBack={backToDirectory} headingRef={detailsHeading}
             primaryAction={repeater ? <button type="button" className="repeater-primary" ref={manageTrigger}
               onClick={() => setPane('repeater')}>Manage repeater</button>
-              : onMessage && detail.details?.type === 1 && detail.publicKey !== radioKey &&
+              : onMessage && (detail.details?.type === 1 || detail.details?.type === 3) && detail.publicKey !== radioKey &&
                 <button type="button" className="repeater-primary"
-                  onClick={() => onMessage(radioKey, detail.publicKey)}>Message</button>}
+                  onClick={() => onMessage(radioKey, detail.publicKey)}>
+                  {detail.details.type === 3 ? 'Open room chat' : 'Message'}
+                </button>}
             radioControls={<>
               {(detail.details?.type === 3 || detail.details?.type === 4) && detail.publicKey !== radioKey &&
                 <Suspense fallback={null}>
