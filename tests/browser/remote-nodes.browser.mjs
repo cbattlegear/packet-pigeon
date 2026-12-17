@@ -91,7 +91,8 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
             const confirmation = data[1] === 0xbc ? window.roomLoginConfirmation : undefined
             if (confirmation) reply(confirmation)
             else accepted(key.subarray(0, 4))
-            const access = [0x85, permissions & 3, ...key.subarray(0, 6), commands.length, 0, 0, 0, permissions, 1]
+            const legacyFlag = (permissions & 3) === 3 ? 1 : permissions === 0 ? 2 : 0
+            const access = [0x85, legacyFlag, ...key.subarray(0, 6), commands.length, 0, 0, 0, permissions, 1]
             if (data[1] === 0xbc && window.holdRoomLogin) {
               window.holdRoomLogin = false
               window.releaseLateRoomLogin = () => reply(access)
@@ -159,15 +160,26 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await sensorChat.waitFor()
   assert.equal(await conversations.getByRole('button', { name: /Creek sensor/ }).count(), 0)
   assert.equal(await sensorChat.getByLabel('Message', { exact: true }).count(), 0)
-  await page.getByLabel('New chat').selectOption({ label: 'Study room' })
+  await page.getByRole('link', { name: 'Contacts', exact: true }).click()
+  const contacts = page.getByRole('list', { name: 'Matching contacts' })
+  await contacts.getByRole('button', { name: /Study room/ }).click()
+  const roomDetails = page.getByRole('region', { name: 'Study room', exact: true })
+  await roomDetails.getByRole('button', { name: 'Open room chat' }).click()
   const roomChat = page.getByRole('region', { name: 'Conversation with Study room' })
   const access = roomChat.getByRole('region', { name: 'Room access' })
+  await access.getByRole('button', { name: 'Sign in' }).waitFor()
+  assert.equal(await page.evaluate(() => window.nodeCommands.some(({ code }) => code === 26 || code === 2)), false)
   await roomChat.getByLabel('Message', { exact: true }).fill('A new post')
   const post = roomChat.getByRole('button', { name: 'Post message' })
   assert.equal(await post.isDisabled(), true)
   await access.getByRole('button', { name: 'Sign in' }).click()
   await access.getByText(/Read-only access/).waitFor()
   assert.equal(await post.isDisabled(), true)
+  assert.equal(await page.evaluate(() => window.nodeCommands.some(({ code }) => code === 2)), false)
+  await access.getByLabel('Password').fill('test-room')
+  await access.getByRole('button', { name: 'Sign in' }).click()
+  await access.getByText(/Read and write access/).waitFor()
+  assert.equal(await post.isEnabled(), true)
   assert.equal(await page.evaluate(() => window.nodeCommands.some(({ code }) => code === 2)), false)
 
   // Establish the selected room before receipt arrival so alert suppression cannot race startup sync.
@@ -222,9 +234,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await roomChat.getByText('Delivered', { exact: true }).waitFor()
 
   await page.getByRole('link', { name: 'Contacts', exact: true }).click()
-  const contacts = page.getByRole('list', { name: 'Matching contacts' })
   await contacts.getByRole('button', { name: /Study room/ }).click()
-  const roomDetails = page.getByRole('region', { name: 'Study room', exact: true })
   await roomDetails.getByText('Radio tools', { exact: true }).click()
   await roomDetails.getByRole('button', { name: 'Request room status' }).click()
   await roomDetails.getByText('3.8 V', { exact: true }).waitFor()

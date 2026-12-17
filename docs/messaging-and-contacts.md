@@ -259,7 +259,9 @@ firmware cursor. A room post's author is resolved from the four-byte key prefix
 when there is a unique matching contact. Management replies appear in the same
 conversation with a label and stay quiet in browser notifications.
 
-In **Contacts**, sign in to a room server to request its status. Administrators
+In **Contacts**, select a room server and choose **Open room chat**. Sign in
+from the chat to request posting access. To request room status, open **Radio
+tools** on the contact and sign in if needed. Administrators
 can read reported access entries, change a client's permissions, set the name,
 read or change automatic read-only entry, or post an announcement. When enabled,
 an unrecognized password can grant read-only access. Disabling it does not
