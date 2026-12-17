@@ -366,7 +366,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await contacts.getByRole('button', { name: /Study room/ }).click()
   await roomDetails.getByText('Radio tools', { exact: true }).click()
   await roomDetails.getByRole('button', { name: 'Sign in' }).click()
-  await roomDetails.getByText(/The login reply is unconfirmed/).waitFor()
+  await roomDetails.getByText(/No login reply received.*radio clock/).waitFor()
   assert.equal(await roomDetails.getByText(/Read-only access/).count(), 0)
   await page.setViewportSize({ width: 390, height: 844 })
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

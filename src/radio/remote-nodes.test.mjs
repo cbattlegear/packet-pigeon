@@ -107,6 +107,28 @@ test('decodes scalar sensor history without treating truncated values as a readi
   assert.throws(() => decodeSensorSummary(data.subarray(0, -1)), /incomplete history reading/)
 })
 
+test('allows slow flood logins and distinguishes silence from a rejection', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let push
+  const subscribe = (listener) => { push = listener; return () => {} }
+  const link = { async request(_command, receive) {
+    const frame = Uint8Array.of(6, 1, ...bytes.slice(0, 4), 0, 0, 0, 0)
+    new DataView(frame.buffer).setUint32(6, 4724, true)
+    return receive(frame).value
+  } }
+  const login = () => loginRemoteNode(link, publicKey, 'fixture', subscribe, new AbortController().signal)
+  const late = login()
+  await Promise.resolve()
+  t.mock.timers.tick(8000)
+  push({ code: 0x85, payload: Uint8Array.of(0, ...keyPrefix, ...bytes.slice(0, 4), 2, 14) })
+  assert.equal((await late).role, 'read-write')
+  const silent = login()
+  await Promise.resolve()
+  t.mock.timers.tick(10000)
+  await assert.rejects(silent, (error) => error instanceof RemoteLoginUnconfirmed &&
+    /No login reply received.*radio clock/.test(error.message))
+})
+
 test('distinguishes a cancelled sent login from a definite rejection', async () => {
   let push
   const controller = new AbortController()
