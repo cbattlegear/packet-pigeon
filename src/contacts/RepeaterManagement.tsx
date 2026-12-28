@@ -53,7 +53,7 @@ function duration(seconds: number) {
 function batteryLabel(mv: number) {
   if (!mv) return 'Unavailable'
   const percent = Math.min(100, Math.max(0, Math.round((mv - 3000) / 1200 * 100)))
-  return `${percent}% (${(mv / 1000).toFixed(3)} V)`
+  return `${(mv / 1000).toFixed(3)} V (est. ${percent}%)`
 }
 
 export function RepeaterManagement({ directoryHidden, toggleDirectory, session, messageSync, contact, radioKey, ready, busy, contacts, active, open, onBack, onMap }: Props) {
