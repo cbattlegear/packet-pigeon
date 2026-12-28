@@ -3,13 +3,15 @@ import { MapCanvas } from '../map/MapCanvas.tsx'
 import type { TileProblem } from '../map/MapCanvas.tsx'
 import { mapPosition } from '../map/nodes.ts'
 import type { MapNode } from '../map/nodes.ts'
+import type { TraceSignal } from './model.ts'
 import '../map/map.css'
 
 type Repeater = Pick<MapNode, 'name' | 'publicKey' | 'position' | 'role'>
 
-export default function TraceMap({ nodes, picked, onAdd }: {
+export default function TraceMap({ nodes, picked, signal, onAdd }: {
   nodes: Repeater[]
   picked: string[]
+  signal?: TraceSignal
   onAdd: (key: string) => void
 }) {
   const [problem, setProblem] = useState<TileProblem>(null)
@@ -23,7 +25,7 @@ export default function TraceMap({ nodes, picked, onAdd }: {
   })
   return <div className="trace-map">
     <MapCanvas nodes={nodes} traceKeys={picked} focus={positions} fitRequest={fitRequest} selectedKey={null} self={null}
-      picking={false} profile={null} layers={[]} displayPath={{ title: 'Trace route', points }}
+      picking={false} profile={null} layers={[]} displayPath={{ title: 'Trace route', points, signal }}
       onPick={() => {}} onSelect={(node) => onAdd(node.publicKey)}
       tileRetry={retry} onTileProblem={setProblem} />
     <div className="path-actions">

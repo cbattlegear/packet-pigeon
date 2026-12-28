@@ -2,7 +2,9 @@ import type { Coordinates, MapNode, NodeRole } from '../map/nodes.ts'
 
 export type PathNode = Pick<MapNode, 'publicKey' | 'name' | 'position'> & { role?: NodeRole | null }
 export type PathPoint = { label: string; position: Coordinates | null }
-export type MapPath = { title: string; points: PathPoint[]; connect?: boolean; description?: string }
+// Each hop reports the incoming leg. The last reading is the return to the radio.
+export type TraceSignal = { origin: Coordinates | null; readings: number[] }
+export type MapPath = { signal?: TraceSignal; title: string; points: PathPoint[]; connect?: boolean; description?: string }
 
 export function resolvePath(hashes: readonly string[], nodes: readonly PathNode[]) {
   const unique = new Map<string, PathNode>()

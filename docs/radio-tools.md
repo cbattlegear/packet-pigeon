@@ -83,12 +83,12 @@ Choose **Manual entry (advanced)** to enter hashes instead.
 
 **Use reverse return path** adds the return hops before sending. For example,
 A → B → C becomes A → B → C → B → A. The preview shows the complete route.
-Editing or resetting the route does not transmit. Confirm you can hear the
-last hop and choose **Send trace** when ready.
+Editing or resetting the route does not transmit. Choose **Send trace** when ready.
+The map keeps your view and shows SNR in dB along the route. Arrows indicate
+the direction of travel when a link is used both ways.
 
 From **Map**, select repeaters, add them in order, and choose **Review map
-trace**. The final repeater must be audible directly. Confirm that before
-sending. Tracing works over USB, Bluetooth, or a local network connection and uses 1-, 2-, or
+trace**. The final repeater must be audible directly. Tracing works over USB, Bluetooth, or a local network connection and uses 1-, 2-, or
 4-byte hashes, depending on
 firmware. A reply shows SNR per hop, return SNR, and the elapsed time. Stop
 waiting or reset the trace locally. The app never retransmits automatically.

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import {
-  circleMarker, control, divIcon, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer,
+  circleMarker, control, divIcon, latLngBounds, layerGroup, map as createMap, marker, polyline, tileLayer, tooltip,
 } from 'leaflet'
 import type { CircleMarker, LatLngExpression, LeafletMouseEvent, Map as LeafletMap, TileEvent, TileLayer } from 'leaflet'
 import { mapPosition, mercatorLatitude } from './nodes.ts'
@@ -8,7 +8,7 @@ import type { Coordinates, MapNode } from './nodes.ts'
 import { coverageSamples } from './terrain.ts'
 import type { CoverageLayer, ProfileResult } from './terrain.ts'
 import { mapSegments } from '../paths/model.ts'
-import type { MapPath } from '../paths/model.ts'
+import type { MapPath, TraceSignal } from '../paths/model.ts'
 import {
   consumeWheelZoom, mapMaxZoom, mapMinZoom, normalizedWheelDelta, pointerAnchoredCenter, shouldHandleMapWheel,
 } from './wheel-zoom.ts'
@@ -37,6 +37,58 @@ type MapCanvasProps<T extends Pin> = {
 }
 
 const point = ({ lat, lon }: Coordinates): [number, number] => [lat, lon]
+
+function drawTraceSignal(map: LeafletMap, overlay: ReturnType<typeof layerGroup>,
+  hops: (Coordinates | null)[], signal: TraceSignal) {
+  const origin = mapPosition(signal.origin) ? signal.origin : null
+  const route = [origin, ...hops, origin]
+  const labels = new Map<string, { at: LatLngExpression; lines: string[]; endpoint: boolean }>()
+  const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗']
+  signal.readings.forEach((db, i) => {
+    const from = route[i]
+    const to = route[i + 1]
+    const endpoint = i === 0 || i === hops.length
+    if (!from || !to) {
+      const pin = from ?? to
+      if (!endpoint || origin || !pin) return
+      const key = `pin:${pin.lat},${pin.lon}`
+      const entry = labels.get(key) ?? { at: point(pin), lines: [], endpoint: true }
+      entry.lines.push(`${i === 0 ? 'Out' : 'Return'} ${db} dB`)
+      labels.set(key, entry)
+      return
+    }
+    if (Math.abs(from.lon - to.lon) > 180) return
+    const a = map.project(point(from), 0)
+    const b = map.project(point(to), 0)
+    const key = [`${a.x},${a.y}`, `${b.x},${b.y}`].sort().join(':')
+    let entry = labels.get(key)
+    if (!entry) {
+      // Crossing links can share a midpoint. Slide the second label along its own line.
+      let at = map.unproject(a.add(b).divideBy(2), 0)
+      for (const fraction of [0.25, 0.75]) {
+        const pixel = map.project(at)
+        if (![...labels.values()].some((other) => pixel.distanceTo(map.project(other.at)) < 60)) break
+        at = map.unproject(a.add(b.subtract(a).multiplyBy(fraction)), 0)
+      }
+      entry = { at, lines: [], endpoint: false }
+      labels.set(key, entry)
+    }
+    const angle = Math.atan2(b.y - a.y, b.x - a.x)
+    entry.lines.push(`${arrows[(Math.round(angle * 4 / Math.PI) + 8) % 8]} ${db} dB`)
+    if (endpoint) polyline([point(from), point(to)], { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
+  })
+  if (origin) {
+    circleMarker(point(origin), { radius: 6, color: '#087962', fillOpacity: 1, interactive: false }).addTo(overlay)
+    tooltip({ direction: 'bottom', offset: [0, 8], className: 'path-hop-tooltip' })
+      .setLatLng(point(origin)).setContent('Radio').addTo(overlay)
+  }
+  for (const { at, lines, endpoint } of labels.values()) {
+    const label = document.createElement('span')
+    label.textContent = lines.join('\n')
+    tooltip({ direction: endpoint ? 'bottom' : 'center', offset: [0, endpoint ? 12 : 0],
+      className: 'trace-snr', opacity: 1 }).setLatLng(at).setContent(label).addTo(overlay)
+  }
+}
 
 function pathTooltipMaxWidth(width: number) {
   return Math.min(200, Math.max(Math.min(96, Math.floor(width * 0.6)), Math.floor(width * 0.34)))
@@ -109,7 +161,7 @@ export function MapCanvas<T extends Pin>({
   const mapRef = useRef<LeafletMap | null>(null)
   const tileLayerRef = useRef<TileLayer | null>(null)
   const pendingFocusRef = useRef<Coordinates | readonly Coordinates[] | null>(focus)
-  const traceFocus = useRef(traceKeys ? focus : null)
+  const lastFit = useRef<number | undefined>(undefined)
   const pathOnlyRef = useRef(pathOnly)
   const pathPinsRef = useRef<CircleMarker[]>([])
   const focusedTraceKey = useRef<string | null>(null)
@@ -124,17 +176,18 @@ export function MapCanvas<T extends Pin>({
       maxBounds: limits, maxBoundsViscosity: 1, scrollWheelZoom: false, trackResize: false,
     })
     mapRef.current = map
+    lastFit.current = undefined
     control.scale({ imperial: false }).addTo(map)
     const observer = new ResizeObserver(() => {
       if (!viewport.clientWidth || !viewport.clientHeight) return
       syncPathTooltipMaxWidth(viewport)
-      const target = pendingFocusRef.current ?? traceFocus.current
+      const target = pendingFocusRef.current
       if (target) {
         if (applyMapFocus(map, viewport, target, pathOnlyRef.current, pathPinsRef.current)) {
           pendingFocusRef.current = null
         }
       } else {
-        map.invalidateSize({ pan: false })
+        map.invalidateSize({ animate: false })
         refreshPathTooltips(pathPinsRef.current)
       }
     })
@@ -176,9 +229,8 @@ export function MapCanvas<T extends Pin>({
   }, [])
 
   useEffect(() => {
-    traceFocus.current = traceKeys ? focus : null
     pathOnlyRef.current = pathOnly
-  }, [pathOnly, traceKeys, focus])
+  }, [pathOnly])
 
   useEffect(() => {
     const map = mapRef.current
@@ -192,6 +244,7 @@ export function MapCanvas<T extends Pin>({
     for (const segment of mapSegments({ ...displayPath, points: valid })) {
       polyline(segment.map(point), { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
     }
+    if (displayPath.signal) drawTraceSignal(map, overlay, valid.map((entry) => entry.position), displayPath.signal)
     const pins = valid.flatMap(({ label, position }, index) => {
       if (!position) return []
       const pin = circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
@@ -216,6 +269,9 @@ export function MapCanvas<T extends Pin>({
   }, [displayPath, pathOnly])
 
   useEffect(() => {
+    // Trace contact refreshes can rebuild focus while a request is in flight.
+    if (fitRequest !== undefined && lastFit.current === fitRequest) return
+    lastFit.current = fitRequest
     pendingFocusRef.current = focus
     const map = mapRef.current
     const viewport = container.current
