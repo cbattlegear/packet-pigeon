@@ -114,7 +114,7 @@ export default function MapWorkspace({
   const selected = selection ? nodes.get(selection) : undefined
   const positions = useMemo(() => filtered.flatMap(({ position }) => mapPosition(position) ? [position] : []), [filtered])
   const pathPositions = useMemo(
-    () => displayPath ? displayPath.points.flatMap(({ position }) => mapPosition(position) ? [position] : []) : [],
+    () => displayPath ? [displayPath.signal?.origin ?? null, ...displayPath.points.map(({ position }) => position)].filter(mapPosition) : [],
     [displayPath],
   )
   const fitPositions = displayPath ? pathPositions : positions
@@ -154,7 +154,7 @@ export default function MapWorkspace({
     if (displayPath) {
       setPicking(null)
       setSelection(null)
-      setFocus(displayPath.points.flatMap(({ position }) => mapPosition(position) ? [position] : []))
+      setFocus(pathPositions)
     } else if (!focusingContact && positions.length) {
       setFocus([...positions])
     }

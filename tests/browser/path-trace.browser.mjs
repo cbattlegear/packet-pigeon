@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
-test('traces map-selected repeaters, verifies the final hop, and handles manual timeout', async (t) => {
+test('traces map-selected repeaters, preserves zoom and labels SNR, and handles manual timeout', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -50,7 +50,9 @@ test('traces map-selected repeaters, verifies the final hop, and handles manual 
           const hashes = data.slice(10)
           window.traces.push([...hashes])
           emit([6, 0, ...tag, 80, 0, 0, 0])
-          if (window.traces.length === 1) {
+          if (window.traces.length === 3) {
+            emit([0x89, 0, hashes.length, data[9], ...tag, 0, 0, 0, 0, ...hashes, 12, 252, 4, 8, 20, 32])
+          } else if (window.traces.length === 1) {
             emit([0x89, 0, hashes.length, data[9], ...tag, 0, 0, 0, 0, ...hashes, 12, 252, 32])
           }
         } else throw Error('Unexpected command')
@@ -113,30 +115,44 @@ test('traces map-selected repeaters, verifies the final hop, and handles manual 
   await page.getByRole('button', { name: 'Path trace' }).click()
   const width = page.getByRole('combobox', { name: 'Trace hash width' })
   const send = page.getByRole('button', { name: 'Send trace' })
-  const audible = page.getByRole('checkbox', { name: 'I can hear the final repeater directly' })
+  assert.equal(await page.getByRole('checkbox', { name: /hear the final repeater/ }).count(), 0)
   await page.getByRole('list', { name: 'Selected repeaters' }).getByText(/Relay B/).waitFor()
   await width.selectOption('1')
   await page.getByText(/These hashes match multiple known nodes/).waitFor()
-  await audible.check()
   assert(await send.isDisabled())
   await width.selectOption('2')
   await page.getByText(/These hashes match multiple known nodes or the connected radio: bc01/).waitFor()
-  await audible.check()
   assert(await send.isDisabled())
   assert.deepEqual(await page.evaluate(() => window.traces), [])
   await width.selectOption('4')
-  assert(await send.isDisabled())
-  await audible.check()
+  assert(await send.isEnabled())
+  await firstPin.waitFor()
+  const view = () => traceMap.evaluate((map) => {
+    const pin = map.querySelector('[title="Relay A"]').getBoundingClientRect()
+    const box = map.getBoundingClientRect()
+    return [map.querySelector('.leaflet-control-scale-line').textContent, pin.left - box.left, pin.top - box.top]
+  })
+  const initial = await view()
+  await firstPin.dispatchEvent('wheel', { deltaY: -120, clientX: 300, clientY: 380 })
+  const zoomed = await view()
+  assert.notDeepEqual(zoomed, initial)
   await send.click()
   const result = page.getByRole('region', { name: 'Trace result' })
   await result.getByText(/Return SNR 8 dB/).waitFor()
   await result.getByText(/Relay B.*-1 dB.*85.2 km/).waitFor()
+  assert.deepEqual(await view(), zoomed)
+  await traceMap.getByText('→ -1 dB', { exact: true }).waitFor()
+  await traceMap.getByText('Out 3 dB', { exact: true }).waitFor()
+  await traceMap.getByText('Return 8 dB', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Fit repeaters' }).click()
+  assert.deepEqual(await view(), initial)
   const mapTrace = [0xbc, 1, 0x11, 0x11, 0xbc, 2, 0x11, 0x11]
   assert.deepEqual(await page.evaluate(() => window.traces), [mapTrace])
   await result.getByRole('button', { name: 'Copy reverse path' }).click()
   assert.equal(await page.evaluate(() => window.copiedPath), 'bc021111,bc011111')
   await result.getByRole('button', { name: 'Show path on map' }).click()
   await page.getByRole('region', { name: 'Displayed route' }).getByText('Relay A', { exact: true }).waitFor()
+  await page.getByRole('region', { name: 'Node and terrain map' }).getByText('→ -1 dB', { exact: true }).waitFor()
   await openWorkspaceMenu(page, 'More')
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Diagnostics' }).click()
   const routeSource = page.getByRole('combobox', { name: 'Route source' })
@@ -144,18 +160,14 @@ test('traces map-selected repeaters, verifies the final hop, and handles manual 
   await page.getByRole('button', { name: 'Reset trace' }).click()
   assert.equal(await routeSource.inputValue(), 'saved')
   assert.equal(await page.getByRole('list', { name: 'Selected repeaters' }).count(), 0)
-  assert.equal(await audible.isChecked(), false)
-  await audible.check()
   assert(await send.isDisabled())
-  await audible.uncheck()
   await page.getByLabel('Repeater to append to trace').selectOption({ index: 1 })
   await page.getByRole('button', { name: 'Append to trace' }).click()
   await page.getByRole('list', { name: 'Selected repeaters' }).waitFor()
-  assert(await send.isDisabled())
+  assert(await send.isEnabled())
   await page.getByRole('button', { name: 'Remove hop 1' }).click()
   await routeSource.selectOption('manual')
   await page.getByRole('textbox', { name: 'Repeater hashes in order' }).fill('bc021111')
-  await audible.check()
   await send.click()
   await page.getByRole('alert').filter({ hasText: 'No trace reply was received before the deadline.' }).waitFor()
   await page.getByRole('button', { name: 'Reset trace' }).click()
@@ -166,22 +178,47 @@ test('traces map-selected repeaters, verifies the final hop, and handles manual 
   await page.getByLabel('Repeater hashes in order').fill('bc021111'.repeat(9))
   await reverse.check()
   await page.getByText(/at most 16 hops/).waitFor()
-  await audible.check()
   assert(await send.isDisabled())
   await routeSource.selectOption('saved')
   for (const name of ['Relay A', 'Relay B', 'Unselected collision']) await traceMap.getByTitle(name).click()
-  await audible.check()
   await reverse.check()
-  assert(await send.isDisabled())
+  assert(await send.isEnabled())
   await page.getByText('5 hops · Relay A → Relay B → Unselected collision → Relay B → Relay A').waitFor()
   assert.equal(await traceMap.getByTitle('Relay A').textContent(), '1·5')
   assert.equal(await traceMap.getByTitle('Relay B').textContent(), '2·4')
   assert.equal(await page.evaluate(() => window.traces.length), 2)
-  await audible.check()
   await send.click()
-  await page.getByRole('alert').filter({ hasText: 'No trace reply was received before the deadline.' }).waitFor()
+  await traceMap.getByText('→ -1 dB ← 5 dB', { exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => window.traces.at(-1)), [...mapTrace, 0xbc, 1, 255, 255, 0xbc, 2, 17, 17, 0xbc, 1, 17, 17])
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fit = page.getByRole('button', { name: 'Fit repeaters' })
+  await fit.click()
+  const checkBadges = async () => {
+    await traceMap.locator('.trace-snr').nth(3).waitFor({ state: 'detached' })
+    const boxes = await traceMap.locator('.trace-snr').evaluateAll((badges) =>
+      badges.map((badge) => badge.getBoundingClientRect().toJSON()))
+    assert.equal(boxes.length, 3)
+    for (const [i, box] of boxes.entries()) {
+      assert(box.width > 0 && box.height > 0)
+      for (const other of boxes.slice(0, i)) {
+        assert(box.right <= other.left || box.left >= other.right || box.bottom <= other.top || box.top >= other.bottom,
+          'Trace SNR badges overlap')
+      }
+    }
+  }
+  await checkBadges()
+  await traceMap.evaluate((map) => {
+    const box = map.getBoundingClientRect()
+    map.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 400, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2,
+    }))
+  })
+  await checkBadges()
+  await fit.click()
+  await checkBadges()
+  await page.setViewportSize({ width: 1280, height: 900 })
   await page.getByRole('button', { name: 'Reset trace' }).click()
+  await traceMap.locator('.trace-snr').first().waitFor({ state: 'detached' })
   assert.equal(await reverse.isChecked(), false)
   assert.equal(await traceMap.locator('.trace-pin').count(), 0)
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Map' }).click()
