@@ -190,6 +190,33 @@ test('traces map-selected repeaters, preserves zoom and labels SNR, and handles 
   await send.click()
   await traceMap.getByText('→ -1 dB ← 5 dB', { exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => window.traces.at(-1)), [...mapTrace, 0xbc, 1, 255, 255, 0xbc, 2, 17, 17, 0xbc, 1, 17, 17])
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fit = page.getByRole('button', { name: 'Fit repeaters' })
+  await fit.click()
+  const checkBadges = async () => {
+    await traceMap.locator('.trace-snr').nth(3).waitFor({ state: 'detached' })
+    const boxes = await traceMap.locator('.trace-snr').evaluateAll((badges) =>
+      badges.map((badge) => badge.getBoundingClientRect().toJSON()))
+    assert.equal(boxes.length, 3)
+    for (const [i, box] of boxes.entries()) {
+      assert(box.width > 0 && box.height > 0)
+      for (const other of boxes.slice(0, i)) {
+        assert(box.right <= other.left || box.left >= other.right || box.bottom <= other.top || box.top >= other.bottom,
+          'Trace SNR badges overlap')
+      }
+    }
+  }
+  await checkBadges()
+  await traceMap.evaluate((map) => {
+    const box = map.getBoundingClientRect()
+    map.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: 400, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2,
+    }))
+  })
+  await checkBadges()
+  await fit.click()
+  await checkBadges()
+  await page.setViewportSize({ width: 1280, height: 900 })
   await page.getByRole('button', { name: 'Reset trace' }).click()
   await traceMap.locator('.trace-snr').first().waitFor({ state: 'detached' })
   assert.equal(await reverse.isChecked(), false)

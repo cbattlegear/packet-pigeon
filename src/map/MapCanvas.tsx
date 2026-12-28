@@ -42,7 +42,7 @@ function drawTraceSignal(map: LeafletMap, overlay: ReturnType<typeof layerGroup>
   hops: (Coordinates | null)[], signal: TraceSignal) {
   const origin = mapPosition(signal.origin) ? signal.origin : null
   const route = [origin, ...hops, origin]
-  const labels = new Map<string, { at: LatLngExpression; lines: string[]; endpoint: boolean }>()
+  const labels = new Map<string, { anchors: LatLngExpression[]; lines: string[]; endpoint: boolean }>()
   const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗']
   signal.readings.forEach((db, i) => {
     const from = route[i]
@@ -52,7 +52,7 @@ function drawTraceSignal(map: LeafletMap, overlay: ReturnType<typeof layerGroup>
       const pin = from ?? to
       if (!endpoint || origin || !pin) return
       const key = `pin:${pin.lat},${pin.lon}`
-      const entry = labels.get(key) ?? { at: point(pin), lines: [], endpoint: true }
+      const entry = labels.get(key) ?? { anchors: [point(pin)], lines: [], endpoint: true }
       entry.lines.push(`${i === 0 ? 'Out' : 'Return'} ${db} dB`)
       labels.set(key, entry)
       return
@@ -63,14 +63,8 @@ function drawTraceSignal(map: LeafletMap, overlay: ReturnType<typeof layerGroup>
     const key = [`${a.x},${a.y}`, `${b.x},${b.y}`].sort().join(':')
     let entry = labels.get(key)
     if (!entry) {
-      // Crossing links can share a midpoint. Slide the second label along its own line.
-      let at = map.unproject(a.add(b).divideBy(2), 0)
-      for (const fraction of [0.25, 0.75]) {
-        const pixel = map.project(at)
-        if (![...labels.values()].some((other) => pixel.distanceTo(map.project(other.at)) < 60)) break
-        at = map.unproject(a.add(b.subtract(a).multiplyBy(fraction)), 0)
-      }
-      entry = { at, lines: [], endpoint: false }
+      const anchors = [0.5, 0.25, 0.75].map((fraction) => map.unproject(a.add(b.subtract(a).multiplyBy(fraction)), 0))
+      entry = { anchors, lines: [], endpoint: false }
       labels.set(key, entry)
     }
     const angle = Math.atan2(b.y - a.y, b.x - a.x)
@@ -82,12 +76,48 @@ function drawTraceSignal(map: LeafletMap, overlay: ReturnType<typeof layerGroup>
     tooltip({ direction: 'bottom', offset: [0, 8], className: 'path-hop-tooltip' })
       .setLatLng(point(origin)).setContent('Radio').addTo(overlay)
   }
-  for (const { at, lines, endpoint } of labels.values()) {
+  const badges = [...labels.values()].map(({ anchors, lines, endpoint }) => {
     const label = document.createElement('span')
     label.textContent = lines.join('\n')
-    tooltip({ direction: endpoint ? 'bottom' : 'center', offset: [0, endpoint ? 12 : 0],
-      className: 'trace-snr', opacity: 1 }).setLatLng(at).setContent(label).addTo(overlay)
+    const tip = tooltip({ direction: 'center', className: 'trace-snr', opacity: 1 })
+      .setLatLng(anchors[0]).setContent(label).addTo(overlay)
+    return { anchors, endpoint, tip }
+  })
+  const leaders = layerGroup().addTo(overlay)
+  function placeBadges() {
+    leaders.clearLayers()
+    const placed: { x: number; y: number; width: number; height: number }[] = []
+    for (const { anchors, endpoint, tip } of badges) {
+      const element = tip.getElement()
+      if (!element) continue
+      const { offsetWidth: width, offsetHeight: height } = element
+      const candidates = anchors.map((at) => {
+        const pixel = map.latLngToLayerPoint(at)
+        if (endpoint) pixel.y += Math.ceil(height / 2) + 12
+        return pixel
+      })
+      const mid = candidates[0]
+      // When the entire link is crowded, try the nearest free edge of a placed badge.
+      const offsets = placed.flatMap((box) => {
+        const dx = Math.ceil((width + box.width) / 2) + 5
+        const dy = Math.ceil((height + box.height) / 2) + 5
+        return [mid.add([box.x - mid.x + dx, 0]), mid.add([box.x - mid.x - dx, 0]),
+          mid.add([0, box.y - mid.y + dy]), mid.add([0, box.y - mid.y - dy])]
+      }).sort((a, b) => a.distanceTo(mid) - b.distanceTo(mid))
+      const target = [...candidates, ...offsets].find(({ x, y }) => placed.every((box) =>
+        Math.abs(x - box.x) >= (width + box.width) / 2 + 4 || Math.abs(y - box.y) >= (height + box.height) / 2 + 4))
+      if (!target) continue
+      const at = map.layerPointToLatLng(target)
+      tip.setLatLng(at)
+      if (!candidates.includes(target)) {
+        polyline([anchors[0], at], { color: '#6047a6', weight: 2, interactive: false }).addTo(leaders)
+      }
+      placed.push({ x: target.x, y: target.y, width, height })
+    }
   }
+  placeBadges()
+  map.on('zoomend resize', placeBadges)
+  return () => map.off('zoomend resize', placeBadges)
 }
 
 function pathTooltipMaxWidth(width: number) {
@@ -244,7 +274,7 @@ export function MapCanvas<T extends Pin>({
     for (const segment of mapSegments({ ...displayPath, points: valid })) {
       polyline(segment.map(point), { color: '#6047a6', weight: 4, interactive: false }).addTo(overlay)
     }
-    if (displayPath.signal) drawTraceSignal(map, overlay, valid.map((entry) => entry.position), displayPath.signal)
+    const stopPlacement = displayPath.signal && drawTraceSignal(map, overlay, valid.map((entry) => entry.position), displayPath.signal)
     const pins = valid.flatMap(({ label, position }, index) => {
       if (!position) return []
       const pin = circleMarker(point(position), { radius: 6, color: '#6047a6', interactive: false }).addTo(overlay)
@@ -257,6 +287,7 @@ export function MapCanvas<T extends Pin>({
     })
     pathPinsRef.current = pins
     return () => {
+      stopPlacement?.()
       pathPinsRef.current = []
       for (const pin of pins) {
         const element = pin.getTooltip()?.getElement()
