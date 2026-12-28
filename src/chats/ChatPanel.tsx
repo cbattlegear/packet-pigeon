@@ -578,6 +578,13 @@ type ConversationProps = {
   syncControl: ReactNode
 }
 
+function channelDeliveryLabel(send: NonNullable<StoredMessage['channelOutgoing']>) {
+  if (send.status === 'sending') return 'Sending'
+  if (send.status === 'uncertain') return 'Send status uncertain'
+  if (send.heardRepeats === undefined) return 'Sent'
+  return `${send.heardRepeats} ${send.heardRepeats === 1 ? 'repeat' : 'repeats'} heard`
+}
+
 function deliveryLabel(outgoing: StoredOutgoing) {
   const total = outgoing.options.directAttempts + outgoing.options.floodAttempts
   const progress = outgoing.attempt ? ` ${outgoing.attempt}/${total}` : ''
@@ -1038,9 +1045,8 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
                         {deliveryLabel(message.outgoing)}
                       </span>}
                       {channelSend && <span className={channelSend.status === 'uncertain' ? 'chat-failed' : undefined}
-                        title={channelSend.status === 'accepted' ? 'Delivery is unconfirmed.' : undefined}>
-                        {channelSend.status === 'sending' ? 'Sending' : channelSend.status === 'accepted'
-                          ? 'Accepted by radio' : 'Send status uncertain'}
+                        title={channelSend.status === 'accepted' ? 'Rebroadcasts heard by your radio in the first two minutes. Delivery is unconfirmed.' : undefined}>
+                        {channelDeliveryLabel(channelSend)}
                       </span>}
                     </div>}
                     {message.outgoing && (message.outgoing.status === 'failed' || status.activeId === message.id) && (

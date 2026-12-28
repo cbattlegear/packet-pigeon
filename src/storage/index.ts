@@ -77,11 +77,13 @@ export type StoredChannelOutgoing = {
   senderName: string
   wireTimestamp: number
   status: 'sending' | 'accepted' | 'uncertain'
+  heardRepeats?: number
   error: string | null
   scope?: ChannelScope
 }
 
 export type ChannelMessageChange =
+  | { kind: 'repeat'; id: string; wireTimestamp: number }
   | { kind: 'begin'; id: string; index: number; channelName: string; senderName: string; text: string; now: number; clearDraft: boolean; firmwareProtocolVersion: number }
   | { kind: 'accepted'; id: string; wireTimestamp: number }
   | { kind: 'uncertain'; id: string; wireTimestamp: number; error: string }
@@ -588,7 +590,7 @@ function channelMessageChange(current: RadioData, change: ChannelMessageChange):
     const message: StoredMessage = {
       id: change.id, conversationId, sender: 'You', timestamp: change.now, text: change.text,
       channelOutgoing: {
-        channelName: change.channelName, senderName: change.senderName, wireTimestamp, status: 'sending', error: null, scope,
+        channelName: change.channelName, senderName: change.senderName, wireTimestamp, status: 'sending', heardRepeats: 0, error: null, scope,
       },
     }
     return {
@@ -637,8 +639,9 @@ function channelMessageChange(current: RadioData, change: ChannelMessageChange):
     ...existing,
     channelOutgoing: {
       ...existing.channelOutgoing,
-      status: change.kind === 'accepted' ? 'accepted' : 'uncertain',
-      error: change.kind === 'accepted' ? null : change.error,
+      ...(change.kind === 'repeat'
+        ? { heardRepeats: (existing.channelOutgoing.heardRepeats ?? 0) + 1 }
+        : { status: change.kind, error: change.kind === 'accepted' ? null : change.error }),
     },
   }
   return { data: { ...current, messages: current.messages.map((entry) => entry.id === change.id ? message : entry) }, message }

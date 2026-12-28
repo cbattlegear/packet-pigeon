@@ -585,6 +585,11 @@ export class DirectMessages {
         if (!this.isConnected(active.key)) throw new Error('The radio disconnected before sending.')
         await this.source.sendChannel(
           active.key, index, outgoing.channelName, outgoing.senderName, outgoing.wireTimestamp, message.text, outgoing.scope,
+          () => {
+            void this.applyChannel(active.key, {
+              kind: 'repeat', id: active.id, wireTimestamp: outgoing.wireTimestamp,
+            }, false).catch(() => undefined)
+          },
         )
         change = { kind: 'accepted', id: active.id, wireTimestamp: outgoing.wireTimestamp }
       } catch (error) {

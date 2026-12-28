@@ -127,8 +127,11 @@ rejected. The radio's slot name is checked again before sending, but a
 different channel with the same name cannot be distinguished. A disconnected
 send is not queued.
 
-Outgoing messages are saved before submission. **Accepted by radio** only means
-the companion accepted the command, not that anyone heard or read the message.
+Outgoing messages are saved before submission. Once the radio accepts a channel
+message, **repeats heard** counts matching rebroadcasts your radio reports while
+connected during the first two minutes. Each packet counts once regardless of
+hop count. The count is saved locally and works with Observe off. Zero means
+no repeats were detected. Repeats do not confirm delivery or readership.
 After a disconnect or interrupted send, the status may be uncertain. Resending
 is explicit and can create duplicates. If the result cannot be saved, keep the
 page open and retry saving the message changes; this does not retransmit.

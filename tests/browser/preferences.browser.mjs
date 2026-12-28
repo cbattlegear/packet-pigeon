@@ -926,7 +926,7 @@ test('channel chat sends, replies by name, and keeps local message actions scope
   await input.fill('@[Bob] Hello')
   await conversation.getByText('12/152 UTF-8 bytes').waitFor()
   await conversation.getByRole('button', { name: 'Send message' }).click()
-  await conversation.getByText('Accepted by radio').waitFor()
+  await conversation.getByText('0 repeats heard').waitFor()
   assert.equal(await page.evaluate(() => window.channelSends[0][5]), '@[Bob] Hello')
   assert.deepEqual(await page.evaluate(() => window.channelSends[0][6]), { mode: 'region', name: '#North' })
   const sent = conversation.locator('.chat-message--outgoing')

@@ -1520,6 +1520,7 @@ export class CompanionSession {
   readonly sendChannel = async (
     radioKey: string, index: number, expectedChannel: string, senderName: string, timestamp: number, text: string,
     scope: ChannelScope = { mode: 'default' },
+    onRepeat?: () => void,
   ) => {
     const command = channelMessageCommand(index, timestamp, text, senderName)
     const validScope = validateChannelScope(scope)
@@ -1538,6 +1539,9 @@ export class CompanionSession {
         throw new Error('The channel changed on the radio. Reconnect and check before sending.')
       }
       const send = async () => {
+        if (onRepeat) this.#receiptPaths.trackSend({
+          index, timestamp, text: `${senderName}: ${text}`, sentAt: this.now(), onRepeat,
+        }, slot.secret)
         const frame = await link.request(command, (response) => {
           if (response[0] !== Response.error && response[0] !== Response.disabled) expectResponse(response, Response.ok)
           return { value: response }
