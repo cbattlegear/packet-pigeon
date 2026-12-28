@@ -80,6 +80,32 @@ test('counts only matching repeated floods during the sending session', async ()
   assert.equal(repeats, 2)
 })
 
+test('channel refresh preserves repeat tracking only for unchanged slots and keys', async () => {
+  const correlator = new ReceiptPathCorrelator()
+  const secret = secretBytes()
+  const other = new Uint8Array(16).fill(2)
+  let repeats = 0
+  const send = { index: 0, timestamp: 123, text: 'Base: hello', sentAt: 1000, onRepeat: () => repeats++ }
+  const packet = rxPushPayload(20, 190, 0x15, 1, [1], encryptGroupText(secret, send.timestamp, send.text))
+  correlator.trackSend(send, secret)
+  correlator.replaceChannelSecrets([{ index: 0, secret: secret.slice() }, { index: 1, secret: other }])
+  await correlator.recordRxPush(packet, 2000)
+  assert.equal(repeats, 1)
+
+  for (const invalidate of [
+    () => correlator.replaceChannelSecrets([{ index: 0, secret: other }]),
+    () => correlator.replaceChannelSecrets([{ index: 1, secret }]),
+    () => correlator.clearSecrets(),
+  ]) {
+    correlator.trackSend(send, secret)
+    invalidate()
+    // Restoring the original key must not reactivate a stale send.
+    correlator.replaceChannelSecrets([{ index: 0, secret }])
+    await correlator.recordRxPush(packet, 3000)
+    assert.equal(repeats, 1)
+  }
+})
+
 test('leaves direct-text and channel-data hop hashes unset without an occurrence identifier', async () => {
   const ownPublicKey = 'ab'.repeat(32)
   const senderPrefix = 'cd0102030405'

@@ -78,8 +78,10 @@ export class ReceiptPathCorrelator {
   }
 
   setChannelSecret(index: number, secret: Uint8Array | null) {
+    const current = this.secrets.get(index)
+    if (current && secret?.length === current.length && current.every((byte, i) => byte === secret[i])) return
     this.sends = this.sends.filter((send) => send.index !== index)
-    this.secrets.get(index)?.fill(0)
+    current?.fill(0)
     this.secrets.delete(index)
     this.ciphers.delete(index)
     if (secret && secret.length === 16 && secret.some(Boolean)) {
@@ -88,16 +90,16 @@ export class ReceiptPathCorrelator {
   }
 
   replaceChannelSecrets(entries: Iterable<{ index: number; secret: Uint8Array }>) {
-    this.clearSecrets()
+    const removed = new Set(this.secrets.keys())
     for (const { index, secret } of entries) {
+      removed.delete(index)
       this.setChannelSecret(index, secret)
     }
+    for (const index of removed) this.setChannelSecret(index, null)
   }
 
   trackSend(send: RecentSend, secret: Uint8Array) {
-    if (!this.secrets.get(send.index)?.every((byte, i) => byte === secret[i])) {
-      this.setChannelSecret(send.index, secret)
-    }
+    this.setChannelSecret(send.index, secret)
     if (!this.secrets.has(send.index)) return
     this.prune(send.sentAt)
     if (this.sends.length >= maxBufferedPackets) this.sends.shift()
