@@ -399,7 +399,7 @@ export function RepeaterManagement({ directoryHidden, toggleDirectory, session, 
                     [...neighbors.previousOffsets, neighbors.offset])}>Next page</button>}
             </div>
             {neighbors && <div>
-              <p>Reply received <time dateTime={new Date(neighbors.receivedAt).toISOString()}>
+              <p>Updated <time dateTime={new Date(neighbors.receivedAt).toISOString()}>
                 {new Date(neighbors.receivedAt).toLocaleString()}
               </time> · {neighborOrderLabels[neighbors.order]} · Showing {neighbors.page.entries.length
                 ? `${neighbors.offset + 1}–${neighbors.offset + neighbors.page.entries.length}` : '0'} of {neighbors.page.total}</p>
@@ -417,29 +417,19 @@ export function RepeaterManagement({ directoryHidden, toggleDirectory, session, 
                     </details></td>
                   </tr>)}</tbody>
                 </table>
-                <p>Times are relative to the repeater’s reply, which may be delayed. A matching key does not prove identity.</p>
-              </div> : <p>No entries were returned on this page.</p>}
+              </div> : <p>No entries on this page.</p>}
               {onMap && neighbors.page.entries.length > 0 && <button type="button" disabled={!mappableNeighbors.length} onClick={() => onMap({
-                title: `Reported neighbors of ${contact.displayName} (page offset ${neighbors.offset})`,
-                description: `Reply received ${new Date(neighbors.receivedAt).toLocaleString()} (browser time). Ages are at reply and may be delayed. ` +
-                  `Requested order: ${neighborOrderLabels[neighbors.order]}. ` +
-                  'Request tags can repeat after a radio restart. Discovery responses are unauthenticated; a full-key match does not prove identity. ' +
-                  'Positions are saved contact positions and may be stale. ' +
-                  'Pages can change; points do not imply a route.',
+                title: `Neighbors of ${contact.displayName} (offset ${neighbors.offset})`,
+                description: `Updated ${new Date(neighbors.receivedAt).toLocaleString()} · ${neighborOrderLabels[neighbors.order]}.`,
                 connect: false,
                 points: mappableNeighbors.map(({ publicKey, secondsAgo, snrDb, matches }) => ({
-                  label: `${matches[0].name} (${publicKey}) · reported age ${secondsAgo}s at reply · SNR ${snrDb} dB`,
+                  label: `${matches[0].name} (${publicKey.slice(0, 8)}) · ${secondsAgo}s · SNR ${snrDb} dB`,
                   position: matches[0].position,
                 })),
               })}>Show this page on map</button>}
               {neighbors.page.entries.length > 0 && !mappableNeighbors.length &&
-                <p>No entries on this page have mappable saved contact positions.</p>}
+                <p>No mappable saved positions on this page.</p>}
             </div>}
-            <details className="repeater-help">
-              <summary>About neighbor reports</summary>
-              <p>Discovery responses are unauthenticated, so even a full key does not prove identity. Pages can change between requests.
-                SNR is from the last qualifying packet. Mapped positions come from saved contacts.</p>
-            </details>
           </section>
           {admin && <section className="repeater-view" aria-labelledby={`${titleId}-access`} hidden={view !== 'Access'}>
             <div className="repeater-section-heading">
@@ -448,19 +438,14 @@ export function RepeaterManagement({ directoryHidden, toggleDirectory, session, 
             </div>
             {!clients && <p className="repeater-empty">No access list requested yet.</p>}
             {clients && <div>
-              <p>Reply received <time dateTime={new Date(clients.receivedAt).toISOString()}>
+              <p>Updated <time dateTime={new Date(clients.receivedAt).toISOString()}>
                 {new Date(clients.receivedAt).toLocaleString()}
-              </time>. It may have been delayed, and this snapshot can become stale.</p>
+              </time></p>
               {clients.entries.length ? <ul aria-label="Reported access entries">{clients.entries.map((client, index) =>
                 <li key={`${client.prefix}:${index}`}><code>{client.prefix}</code> · {client.role}
-                  {' · '}permissions 0x{client.permissions.toString(16).padStart(2, '0')}</li>)}</ul>
-                : <p>No entries were returned; this does not prove the list is complete.</p>}
+                  {' · '}0x{client.permissions.toString(16).padStart(2, '0')}</li>)}</ul>
+                : <p>No entries returned.</p>}
             </div>}
-            <details className="repeater-help">
-              <summary>About access reports</summary>
-              <p>Short key prefixes can collide. Guest entries can be omitted and the list can be truncated. Some companion firmware does not surface an empty reply.
-                Request tags can repeat after a radio restart.</p>
-            </details>
           </section>}
           {admin && <div className="repeater-view" hidden={view !== 'Admin tools' && view !== 'CLI'}>
             <RepeaterCli session={session} messageSync={messageSync} radioKey={radioKey} contactKey={contact.publicKey} name={contact.displayName}

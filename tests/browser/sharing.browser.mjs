@@ -1,4 +1,4 @@
-import { openWorkspaceMenu } from './workspace-menu.mjs'
+import { openWorkspaceMenu, selectCachedRadio } from './workspace-menu.mjs'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
@@ -46,7 +46,7 @@ test('round-trips a contact QR through the import preview without writing to a d
   await page.goto(`${url}#contacts`)
   await seed(page)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('button', { name: /Test contact/ }).click()
   await page.getByRole('button', { name: 'Contact actions', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Share contact link or QR code' }).click()
@@ -66,12 +66,12 @@ test('round-trips a contact QR through the import preview without writing to a d
   await importer.getByRole('heading', { name: 'Contact Test contact' }).waitFor()
   assert(await importer.getByRole('button', { name: 'Add contact' }).isDisabled())
   await importer.getByRole('button', { name: 'Discard preview' }).click()
-  await importer.getByLabel('MeshCore link').fill('javascript:alert(1)')
-  await importer.getByRole('button', { name: 'Review link' }).click()
+  const linkInput = importer.getByLabel('MeshCore link')
+  assert.equal(await linkInput.getAttribute('type'), 'password')
+  await linkInput.fill('javascript:alert(1)')
   await importer.getByRole('alert').getByText('Enter a MeshCore contact or channel share link.').waitFor()
-  await importer.getByLabel('MeshCore link')
+  await linkInput
     .fill('meshcore://channel/add?name=Local&secret=abcdef1234567890abcdef1234567890&region_scope=local')
-  await importer.getByRole('button', { name: 'Review link' }).click()
   await importer.getByRole('checkbox', { name: /Join without the provided region scope/ }).waitFor()
   assert.equal(await importer.getByText('abcdef1234567890abcdef1234567890', { exact: false }).count(), 0)
 })
@@ -107,7 +107,7 @@ test('edits quick messages and only inserts a location after explicit confirmati
   await page.goto(`${url}#chats`)
   await seed(page)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const draft = page.getByRole('textbox', { name: 'Message', exact: true })
   const tools = page.getByRole('button', { name: 'Share or use quick message' })
   const dialog = page.getByRole('dialog', { name: 'Add to message' })
@@ -120,10 +120,6 @@ test('edits quick messages and only inserts a location after explicit confirmati
   await dialog.getByRole('button', { name: 'Save quick message' }).click()
   await dialog.getByRole('button', { name: 'Almost there', exact: true }).click()
   assert.equal(await draft.inputValue(), 'Existing draft\nAlmost there')
-  await tools.click()
-  await dialog.getByRole('button', { name: 'My current location' }).click()
-  assert.equal(await draft.inputValue(), 'Existing draft\nAlmost there')
-  await dialog.getByRole('button', { name: 'Close' }).click()
   await draft.fill('x'.repeat(150))
   await tools.click()
   await dialog.getByRole('button', { name: 'Almost there', exact: true }).click()
@@ -132,7 +128,6 @@ test('edits quick messages and only inserts a location after explicit confirmati
   await dialog.getByRole('button', { name: 'Close' }).click()
   await draft.fill('')
   await tools.click()
-  page.once('dialog', (prompt) => prompt.accept())
   await dialog.getByRole('button', { name: 'My current location' }).click()
   await dialog.waitFor({ state: 'detached' })
   assert.equal(await draft.inputValue(), 'https://www.openstreetmap.org/?mlat=40.00000&mlon=-89.00000')
@@ -202,7 +197,6 @@ test('exports a radio preset and confirms setup writes while reporting a partial
     channels: [{ name: 'Scoped channel', secret: '12'.repeat(16), region_scope: 'local' }],
   }))
   await imported.getByLabel('MeshCore link').fill(link.href)
-  await imported.getByRole('button', { name: 'Review link' }).click()
   await imported.getByRole('checkbox', { name: /Set radio preset to 910.525/ }).check()
   await imported.getByRole('checkbox', { name: 'Use 2-byte path hashes' }).check()
   await imported.getByRole('list', { name: 'Channel region scopes' }).getByText('Scoped channel: local').waitFor()

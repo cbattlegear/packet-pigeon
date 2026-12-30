@@ -117,7 +117,6 @@ export function RxInspector({ onCapture, snapshot, session, prefs, locale, pathN
   return <section className="rx-inspector" aria-labelledby={heading}>
     <div className="rx-controls">
       <h2 id={heading}>Received packets</h2>
-      <p>Logs up to {maxRxPackets} packets from one radio in this tab. Capture continues across workspace sections.</p>
       <div className="rx-actions">
         {captureKey && (!currentKey || capturing) ? (
           <button type="button" onClick={() => setCaptureKey(null)}>Stop capture</button>
@@ -131,10 +130,8 @@ export function RxInspector({ onCapture, snapshot, session, prefs, locale, pathN
       </div>
       <p role="status">{capturing && snapshot.transport ? `Capturing via ${transportName(snapshot.transport)}.`
         : captureKey && !currentKey ? 'Capture paused until the selected radio reconnects.'
-          : currentKey ? 'Capture stopped.' : 'Connect a radio to capture received packets.'}</p>
-      {buffer && currentKey && buffer.key !== currentKey &&
-        <p>The log belongs to a previous radio. Starting a capture on the current radio replaces it.</p>}
-      <p>Copy and export include the filtered rows with lengths, route and signal data. They omit raw bytes, payloads and identifiers.</p>
+          : currentKey ? 'Capture stopped.' : 'Connect a radio to capture received packets.'}
+        {buffer && currentKey && buffer.key !== currentKey ? ' Starting a new capture replaces the previous radio’s log.' : ''}</p>
       {notice && <p role={clipboardError ? 'alert' : 'status'}>{notice}</p>}
     </div>
     <fieldset className="rx-filters">
@@ -240,9 +237,7 @@ function PacketDetails({ entry, observations, format, nodes, onMap, close, copyR
     {packet.path?.hashWidth && packet.path.hashes?.length ? <PathDetails title="Captured packet path"
       width={packet.path.hashWidth} hashes={packet.path.hashes} nodes={nodes} onMap={onMap} /> : null}
     {observations.length > 0 && <div>
-      <h4>Matching encrypted channel-packet observations: {observations.length}</h4>
-      <p>These captured packets have identical encrypted payload bytes in this capture. They may be separate transmissions,
-        not delivery confirmations. Missing packets are not evidence of no repeats; they cannot be reliably linked to a queued message.</p>
+      <h4>Matching encrypted channel packets: {observations.length}</h4>
       <ul aria-label="Matching channel packet paths">{observations.map(({ id, time: observedAt, packet: observed }) => <li key={id}>
         <time dateTime={new Date(observedAt).toISOString()}>{format(new Date(observedAt))}</time>
         {observed.header && <> · {routeLabel(observed.header)} · {observed.path!.count}{' '}

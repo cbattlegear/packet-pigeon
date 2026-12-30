@@ -135,6 +135,8 @@
 .workspace-menu-items :is(a, button:not(:disabled)):hover { background: var(--hover-surface); }
 .workspace-menu-items a[aria-current='page'] { color: var(--accent-text); background: var(--selection); }
 .workspace-menu-items p { padding: 5px 10px; color: var(--muted); font-size: 0.8125rem; }
+.workspace-menu-items label { display: grid; gap: 4px; padding: 6px 10px; font-size: 0.8125rem; color: var(--muted); }
+.workspace-menu-items select { min-height: 32px; padding: 4px 8px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 0.875rem; }
 
 .connection-area { justify-self: end; min-width: 0; }
 
@@ -171,6 +173,17 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
   border-radius: var(--radius-control);
   background: var(--raised);
   cursor: pointer;
+}
+
+.notice-dismissible {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notice-dismissible button {
+  margin-top: 0;
 }
 
 .main-content {

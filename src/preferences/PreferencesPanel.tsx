@@ -6,9 +6,6 @@ const appearanceLabels = { system: 'Follow system', light: 'Light', dark: 'Dark'
 const languageLabels = { system: 'Use browser preference', en: 'English' }
 const clockLabels = { system: 'Use language preference', '12-hour': '12-hour', '24-hour': '24-hour' }
 const chatOptions = [
-  ['saveDrafts', 'Save draft edits between visits'],
-  ['oldestUnread', 'Open conversations at the oldest unread message'],
-  ['composerAutofocus', 'Focus the composer when opening a conversation'],
   ['chatPreviews', 'Show conversation previews'],
   ['pathMetadata', 'Show message path details'],
   ['regionMetadata', 'Show message regions when available'],
@@ -57,8 +54,7 @@ export function PreferencesPanel({ preferences, saveFailed, update, wake, notifi
       </fieldset>
       <fieldset id="notifications" tabIndex={-1}>
         <legend>Browser notifications</legend>
-        <p>Keep Packet Pigeon open. Messages in the current chat alert only when the tab is hidden or the window loses focus.</p>
-        <p role="status">Permission: {notifications.permission}. {notifications.permission === 'denied' && 'Change notification permission in your browser site settings.'}</p>
+        <p role="status">Permission: {notifications.permission}.{notifications.permission === 'denied' ? ' Change this in browser site settings.' : ''}</p>
         <button type="button" disabled={notifications.permission !== 'default'} onClick={notifications.request}>Allow browser notifications</button>
         <label className="preference-check">
           <input type="checkbox" checked={preferences.syncedMessageAlerts}

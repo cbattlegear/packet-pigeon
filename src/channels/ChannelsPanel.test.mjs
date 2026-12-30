@@ -20,6 +20,6 @@ test('channel browsing is compact and radio actions require a ready radio', asyn
     assert.doesNotMatch(ready, /<form|<dialog|Public and hashtag keys|sender&apos;s clock|Sending scopes are/)
     assert.match(ready, /class="channel-primary" type="button">Add channel<\/button>/)
     assert.match(render('idle'), /class="channel-primary" type="button" disabled="">Add channel<\/button>/)
-    assert.match(render('idle'), /Select a saved radio or connect one/)
+    assert.match(render('idle'), /Connect a radio or select a cached radio from the header/)
   } finally { await vite.close() }
 })

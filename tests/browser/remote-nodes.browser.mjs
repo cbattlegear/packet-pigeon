@@ -1,4 +1,4 @@
-import { openWorkspaceMenu } from './workspace-menu.mjs'
+import { openWorkspaceMenu, syncMessages } from './workspace-menu.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
@@ -184,7 +184,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
 
   // Establish the selected room before receipt arrival so alert suppression cannot race startup sync.
   await page.evaluate(() => window.queueInitialRoomMessages())
-  await page.getByRole('button', { name: 'Sync messages' }).click()
+  await syncMessages(page)
   await roomChat.getByText('A saved room post', { exact: true }).waitFor()
   await roomChat.getByText('North member', { exact: true }).waitFor()
   await page.waitForFunction(() => window.nodeAlerts.some(({ title, body }) =>
@@ -194,7 +194,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   assert.equal(await sensorChat.getByLabel('Message', { exact: true }).count(), 0)
 
   await page.evaluate(() => window.queueRoomPost('A second room post'))
-  await page.getByRole('button', { name: 'Sync messages' }).click()
+  await syncMessages(page)
   await page.waitForFunction(() => window.nodeAlerts.some(({ title, body }) =>
     title === 'Packet Pigeon: Study room' && body === 'A second room post'))
   await page.evaluate(() => window.nodeAlerts.find(({ body }) => body === 'A second room post').onclick())
@@ -235,7 +235,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
 
   await page.getByRole('link', { name: 'Contacts', exact: true }).click()
   await contacts.getByRole('button', { name: /Study room/ }).click()
-  await roomDetails.getByText('Radio tools', { exact: true }).click()
   await roomDetails.getByRole('button', { name: 'Request room status' }).click()
   await roomDetails.getByText('3.8 V', { exact: true }).waitFor()
   const beforeRoomControls = await page.evaluate(() => window.nodeCommands.filter(({ code }) => code === 2).length)
@@ -263,7 +262,7 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
 
   await page.getByRole('link', { name: 'Chats', exact: true }).click()
   await conversations.getByRole('button', { name: /Study room/ }).click()
-  await page.getByRole('button', { name: 'Sync messages' }).click()
+  await syncMessages(page)
   await roomChat.getByText('> off', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => window.roomReadOnlyEnabled), true)
   await page.getByRole('link', { name: 'Contacts', exact: true }).click()
@@ -325,7 +324,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
 
   await contacts.getByRole('button', { name: /Creek sensor/ }).click()
   const sensorDetails = page.getByRole('region', { name: 'Creek sensor', exact: true })
-  await sensorDetails.getByText('Radio tools', { exact: true }).click()
   assert.equal(await sensorDetails.getByText('Sensor administration', { exact: true }).count(), 0)
   const history = sensorDetails.getByRole('button', { name: 'Request sensor history' })
   assert.equal(await history.isDisabled(), true)
@@ -363,7 +361,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.getByRole('banner').getByText('Connected', { exact: true }).waitFor()
   await contacts.getByRole('button', { name: /Study room/ }).click()
   assert.equal(await page.evaluate(() => window.roomReadOnlyEnabled), false)
-  await roomDetails.getByText('Radio tools', { exact: true }).click()
   await roomDetails.getByRole('button', { name: 'Sign in' }).click()
   await roomDetails.getByText(/Read-only access/).waitFor()
   assert.equal(await roomDetails.getByText('Room administration', { exact: true }).count(), 0)
@@ -374,7 +371,6 @@ test('joins rooms with explicit roles, posts, shows sensor alerts, and gates nod
   await page.getByRole('button', { name: 'Connect USB' }).click()
   await page.getByRole('banner').getByText('Connected', { exact: true }).waitFor()
   await contacts.getByRole('button', { name: /Study room/ }).click()
-  await roomDetails.getByText('Radio tools', { exact: true }).click()
   await roomDetails.getByRole('button', { name: 'Sign in' }).click()
   await roomDetails.getByText(/No login reply received.*radio clock/).waitFor()
   assert.equal(await roomDetails.getByText(/Read-only access/).count(), 0)

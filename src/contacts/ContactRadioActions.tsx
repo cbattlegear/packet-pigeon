@@ -128,9 +128,7 @@ export function ContactRadioActions({ session, contact, contacts, radioKey, read
   }
 
   function sendPing() {
-    if (!ready || disabled || ambiguousPing || !window.confirm(
-      `Send a zero-hop ping to ${contact.displayName} using prefix ${pingPrefix}?`,
-    )) return
+    if (!ready || disabled || ambiguousPing) return
     const controller = new AbortController()
     ping.current = controller
     void perform('ping', async () => {

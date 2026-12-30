@@ -1,4 +1,4 @@
-import { openWorkspaceMenu } from './workspace-menu.mjs'
+import { openWorkspaceMenu, selectCachedRadio, syncMessages } from './workspace-menu.mjs'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
@@ -53,12 +53,12 @@ test('notification permission and per-channel mode persist independently', async
     finally { storage.close() }
   }, radio)
   await page.getByRole('link', { name: 'Channels' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   let editor = await openChannelEditor(page, 'Public')
   await editor.getByLabel('Browser alerts for Public').selectOption('mentions')
   await editor.getByText('Alerts saved.', { exact: true }).waitFor()
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   editor = await openChannelEditor(page, 'Public')
   assert.equal(await editor.getByLabel('Browser alerts for Public').inputValue(), 'mentions')
   await editor.getByRole('button', { name: 'Close', exact: true }).click()
@@ -124,7 +124,6 @@ test('sync progress follows saved receipts and a saved message alerts once', asy
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
   await page.getByRole('link', { name: 'Chats' }).click()
-  const sync = page.getByRole('button', { name: 'Sync messages' })
   const status = page.getByRole('status', { name: 'Sync status' })
   await status.filter({ hasText: 'messages: 0 saved' }).waitFor()
   await page.waitForFunction(() => window.syncFixture.calls === 1 && window.syncFixture.waiting)
@@ -137,8 +136,6 @@ test('sync progress follows saved receipts and a saved message alerts once', asy
   await page.evaluate(() => window.syncFixture.reply())
   await status.waitFor({ state: 'hidden' })
   await page.waitForFunction(() => window.alerts.length === 1)
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('button'))
-    .some((button) => button.textContent === 'Sync messages'))
   assert.equal(await page.evaluate(() => window.alerts.length), 1)
   await page.evaluate(() => window.alerts[0].onclick())
   await page.getByRole('region', { name: /Conversation with Unknown contact 010203040506/ }).waitFor()
@@ -150,7 +147,7 @@ test('sync progress follows saved receipts and a saved message alerts once', asy
     try { return (await storage.read(radioKeyFromPublicKey('ab'.repeat(32))))?.mutedDirectConversations?.includes('direct:010203040506') }
     finally { storage.close() }
   })
-  await sync.click()
+  await syncMessages(page)
   await status.filter({ hasText: 'messages: 0 saved' }).waitFor()
   await page.waitForFunction(() => window.syncFixture.calls === 4 && window.syncFixture.waiting)
   await page.evaluate(() => window.syncFixture.reply())
@@ -211,7 +208,6 @@ test('reconnect progress does not hide an unsaved receipt', async (t) => {
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Connect USB' }).click()
   const status = page.getByRole('status', { name: 'Sync status' })
-  await page.getByRole('button', { name: 'Sync messages' }).click()
   await page.waitForFunction(() => window.radioFixture.waiting)
   await page.evaluate(() => {
     const transaction = IDBDatabase.prototype.transaction
@@ -305,14 +301,12 @@ test('discovery and full-storage alerts retain their radio across a switch and o
   }
   await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('button', { name: 'Disconnect' }).click()
-  for (const [kind, label] of [['discovery', 'Discovery cache radio'], ['contacts', 'Cached radio'], ['channels', 'Cached radio']]) {
+  for (const kind of ['discovery', 'contacts', 'channels']) {
     await page.evaluate((kind) => window.alerts.find((entry) => entry.options.tag.includes('ab'.repeat(32))
       && (kind === 'discovery' ? entry.options.tag.includes('discovery') : entry.options.tag.endsWith(`:${kind}`))).onclick(), kind)
-    const radio = page.getByRole('combobox', { name: label })
+    await openWorkspaceMenu(page, 'Radio connection')
+    const radio = page.getByRole('combobox', { name: 'Cached radio' })
     await radio.waitFor()
-    await page.waitForFunction(({ label }) => Array.from(document.querySelectorAll('select'))
-      .some((element) => (element.getAttribute('aria-label') === label || element.closest('label')?.textContent.includes(label))
-        && element.value === 'ab'.repeat(32)), { label })
     assert.equal(await radio.inputValue(), 'ab'.repeat(32))
   }
 })
@@ -339,16 +333,15 @@ test('matching channel receipts remain inspectable when possible repeats are hid
     finally { storage.close() }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const conversation = page.getByRole('region', { name: 'Conversation with Public' })
   await conversation.getByLabel(/Hide 1 possible repeat/).check()
   assert.equal(await conversation.locator('[data-receipt-id]').count(), 1)
   await conversation.getByRole('button', { name: 'Message actions' }).click()
   await page.getByRole('button', { name: 'Message details' }).click()
   const details = page.getByRole('dialog', { name: 'Message details' })
-  await details.getByText('2 matching queued receipts (possible repeats)').click()
+  await details.getByText('2 matching queued receipts').click()
   await details.getByText('Direct receipt', { exact: true }).waitFor()
-  await details.getByText(/may not queue every heard copy/).waitFor()
   const saved = await page.evaluate(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -356,56 +349,6 @@ test('matching channel receipts remain inspectable when possible repeats are hid
     finally { storage.close() }
   }, radio)
   assert.deepEqual(saved, ['receipt-0', 'receipt-1'])
-})
-
-test('enabling oldest unread repositions the open conversation and preserves its draft', async (t) => {
-  const context = await browser.newContext({ viewport: { width: 1260, height: 900 } })
-  t.after(() => context.close())
-  const page = await context.newPage()
-  const radio = 'ab'.repeat(32)
-  await page.goto(`${url}#chats`)
-  await page.evaluate(async (radio) => {
-    const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
-    const storage = await openRadioStorage()
-    const contact = '23'.repeat(32)
-    const conversationId = `direct:${contact}`
-    const messages = Array.from({ length: 30 }, (_, index) => ({
-      id: `message-${index}`, conversationId, sender: contact, timestamp: index * 1000, text: `Message ${index}`,
-    }))
-    try {
-      await storage.update(radioKeyFromPublicKey(radio), {
-        contacts: [{ publicKey: contact, name: 'Pigeon', details: {
-          type: 1, flags: 0, pathLength: 255, pathHex: '', lastAdvertisedAt: 0,
-          latitude: 0, longitude: 0, lastModifiedAt: 0,
-        } }],
-        messages,
-        markRead: messages.slice(0, 7).map(({ id }) => id),
-      })
-    } finally {
-      storage.close()
-    }
-  }, radio)
-  await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
-  const list = page.locator('.chat-message-list')
-  await list.waitFor()
-  await page.waitForFunction(() => {
-    const list = document.querySelector('.chat-message-list')
-    return list.scrollTop > 0 && list.scrollHeight - list.clientHeight - list.scrollTop < 5
-  })
-  const input = page.getByRole('textbox', { name: 'Message', exact: true })
-  await input.fill('Keep this draft')
-  await openWorkspaceMenu(page, 'More')
-  await page.getByRole('link', { name: 'Settings' }).click()
-  await page.getByLabel('Open conversations at the oldest unread message').check()
-  await page.getByRole('link', { name: 'Chats' }).click()
-  await page.waitForFunction(() => {
-    const list = document.querySelector('.chat-message-list')
-    const firstUnread = list.querySelector('[data-receipt-id="message-7"]')
-    return list.scrollTop > 0 && Math.abs(firstUnread.getBoundingClientRect().top - list.getBoundingClientRect().top) < 5
-  })
-  assert.equal(await input.inputValue(), 'Keep this draft')
-  await page.getByRole('region', { name: 'Conversation with Pigeon' }).waitFor()
 })
 
 test('sender blocks preserve chat preferences and unread receipts until restored', async (t) => {
@@ -436,7 +379,7 @@ test('sender blocks preserve chat preferences and unread receipts until restored
     }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const senders = await openChannelEditor(page, 'Public', 'Sender names')
   await senders.getByRole('button', { name: 'Block sender name Alice' }).click()
   await senders.getByText('Sender name blocked on this radio.').waitFor()
@@ -446,7 +389,6 @@ test('sender blocks preserve chat preferences and unread receipts until restored
   await page.getByRole('link', { name: 'Settings' }).click()
   await page.getByLabel('Show conversation previews').uncheck()
   await page.getByRole('link', { name: 'Chats' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
   const conversation = page.getByRole('region', { name: 'Conversation with Public' })
   await conversation.locator('[data-receipt-id="Bob"]').getByText('Bob', { exact: true }).waitFor()
   assert.equal(await conversation.getByText('Alice', { exact: true }).count(), 0)
@@ -460,7 +402,6 @@ test('sender blocks preserve chat preferences and unread receipts until restored
   assert.deepEqual(readWhileBlocked, ['Bob'])
 
   await page.getByRole('link', { name: 'Channels' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
   await page.getByRole('button', { name: 'Blocked names (1)', exact: true }).click()
   const blockedNames = page.getByRole('dialog', { name: 'Blocked sender names' })
   await blockedNames.getByRole('button', { name: 'Unblock sender name Alice' }).click()
@@ -506,7 +447,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
     } finally { storage.close() }
   }, { radio, otherRadio })
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await openChannelEditor(page, 'Public')
   const retention = page.getByRole('combobox', { name: 'Message retention for Public' })
   assert.equal(await retention.inputValue(), 'forever')
@@ -551,7 +492,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
   assert.deepEqual(after.current.messages.map(({ id }) => id), ['recent'])
   assert.deepEqual(after.current.readMessages, ['recent'])
   assert.deepEqual(after.other.messages.map(({ id }) => id), ['old'])
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await openChannelEditor(page, 'Public')
   assert.equal(await retention.inputValue(), '1')
 
@@ -567,7 +508,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
     } finally { storage.close() }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await openChannelEditor(page, 'Replacement')
   const replacement = page.getByRole('combobox', { name: 'Message retention for Replacement' })
   assert.equal(await replacement.inputValue(), 'paused')
@@ -586,7 +527,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
     finally { storage.close() }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await openChannelEditor(page, 'Public')
   assert.equal(await retention.inputValue(), 'paused')
   const afterReturn = await page.evaluate(async (radio) => {
@@ -628,7 +569,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
   }, radio)
   await page.reload()
   await page.getByText(/Channel retention could not finish: Invalid saved channel retention settings/).waitFor()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   prompt = page.waitForEvent('dialog')
   const reset = page.getByRole('button', { name: 'Reset invalid retention settings' }).click()
   dialog = await prompt
@@ -636,6 +577,7 @@ test('channel retention confirms deletion and pauses when a slot changes names',
   await reset
   await page.getByText('Retention settings reset. Reload to retry cleanup.').waitFor()
   await page.reload()
+  await openWorkspaceMenu(page, 'Radio connection')
   await page.getByRole('combobox', { name: 'Cached radio' }).waitFor()
   assert.equal(await page.getByText(/Channel retention could not finish/).count(), 0)
   const recovered = await page.evaluate(async (radio) => {
@@ -762,7 +704,7 @@ test('channel mentions remain usable in a narrow offline conversation', async (t
     } finally { storage.close() }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const conversation = page.getByRole('region', { name: 'Conversation with Public' })
   const input = conversation.getByRole('textbox', { name: 'Message', exact: true })
   const suggestions = conversation.getByRole('listbox', { name: 'Mention suggestions' })
@@ -787,12 +729,6 @@ test('channel mentions remain usable in a narrow offline conversation', async (t
   assert.ok(await input.evaluate((element) => element !== document.activeElement))
   await input.fill('Contact mail@host')
   assert.equal(await suggestions.count(), 0)
-
-  await input.fill('Hello @Al')
-  await conversation.locator('summary[aria-label="Mention a name"]').click()
-  await conversation.getByLabel('Name to mention').selectOption('Alice')
-  await conversation.getByRole('button', { name: 'Insert mention' }).click()
-  assert.equal(await input.inputValue(), 'Hello @[Alice] ')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 })
 
@@ -894,16 +830,12 @@ test('channel chat sends, replies by name, and keeps local message actions scope
   const selfMention = conversation.locator('[data-receipt-id="Alice"] .chat-mention--self')
   assert.equal(await selfMention.count(), 1)
   assert.equal(await selfMention.textContent(), '@[Pigeon]')
-  await input.fill('Meet @Bo later')
-  await input.evaluate((element) => element.setSelectionRange(8, 8))
-  const picker = conversation.locator('summary[aria-label="Mention a name"]')
-  await picker.focus()
-  await page.keyboard.press('Enter')
-  const mentionNames = conversation.getByLabel('Name to mention')
-  assert.equal(await mentionNames.getByRole('option', { name: 'Charlie' }).count(), 1)
-  await mentionNames.selectOption('Bob')
-  await conversation.getByRole('button', { name: 'Insert mention' }).focus()
-  await page.keyboard.press('Enter')
+  await input.fill('Meet @B later')
+  await input.focus()
+  await input.evaluate((element) => element.setSelectionRange(7, 7))
+  await page.keyboard.type('o')
+  await conversation.getByRole('listbox', { name: 'Mention suggestions' }).getByRole('option', { name: 'Bob' }).waitFor()
+  await input.press('Tab')
   await page.waitForFunction(() => document.activeElement?.id === 'chat-draft')
   assert.equal(await input.inputValue(), 'Meet @[Bob] later')
   assert.equal(await input.evaluate((element) => element.selectionStart), 12)
@@ -938,8 +870,7 @@ test('channel chat sends, replies by name, and keeps local message actions scope
   let prompt = page.waitForEvent('dialog')
   const resending = menu.getByRole('button', { name: 'Resend channel message: @[Bob] Hello' }).click()
   let dialog = await prompt
-  assert.match(dialog.message(), /may already have reached others/)
-  assert.match(dialog.message(), /best effort and do not confirm delivery/)
+  assert.match(dialog.message(), /Resend this channel message\?/)
   await dialog.accept()
   await resending
   await page.waitForFunction(() => window.channelSends.length === 2)

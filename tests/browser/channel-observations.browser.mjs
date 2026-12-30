@@ -101,8 +101,8 @@ test('observes channel packets without merging ambiguous receipts or exposing ke
   }
   assert.equal(await first.getByText(/matching RX observations/).count(), 0)
   await openDetails()
-  await details.getByText('2 matching RX observations (possible repeats)').click()
-  await details.getByText(/match 2 saved messages and cannot be assigned uniquely/).waitFor()
+  await details.getByText('2 matching RX observations').click()
+  await details.getByText(/Matches 2 saved messages/).waitFor()
   await details.getByText(/Possible regions: #north/).waitFor()
   await details.getByText(/Direct with transport codes · 2 remaining hops/).waitFor()
   await details.getByText(/Flood · 1 traversed hop/).waitFor()
@@ -114,8 +114,8 @@ test('observes channel packets without merging ambiguous receipts or exposing ke
   await menu.getByRole('button', { name: /Delete channel message/ }).click()
   await page.locator('[data-receipt-id="two"]').waitFor({ state: 'detached' })
   await openDetails()
-  await details.getByText('2 matching RX observations (possible repeats)').click()
-  await details.getByText(/1 additional match beyond the first/).waitFor()
+  await details.getByText('2 matching RX observations').click()
+  await details.getByText(/Direct with transport codes · 2 remaining hops/).waitFor()
   const saved = await page.evaluate(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()

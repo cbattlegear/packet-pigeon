@@ -12,8 +12,8 @@ import { directTextBytes, maxDirectTextBytes } from '../radio/direct-message.ts'
 import { channelTextBytes, channelTextLimit } from '../radio/channel-message.ts'
 import { routeLabel } from '../radio/rx-packet.ts'
 import { channelSender } from '../channels/senders.ts'
-import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
-import type { CachedRadio, DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
+import { openRadioStorage, radioKeyFromPublicKey, validChannelScopeSettings } from '../storage/index.ts'
+import type { DirectSendOptions, RadioData, RadioKey, StoredChannel, StoredContact, StoredDiscovery, StoredMessage, StoredOutgoing } from '../storage/index.ts'
 import type { Coordinates } from '../map/nodes.ts'
 import { discoveryEntries, discoveryPathNodes } from '../discovery/model.ts'
 import { ComposerTools } from '../sharing/ComposerTools.tsx'
@@ -49,6 +49,7 @@ type MentionCaret = { value: string; start: number; end: number; highlighted?: s
 
 type Props = {
   snapshot: CompanionSnapshot
+  offlineRadioKey?: RadioKey | null
   messageSync: MessageSync
   messageStatus: ReturnType<MessageSync['getSnapshot']>
   direct: DirectMessages
@@ -205,19 +206,16 @@ function MessageContextActions({ context, onClose, children }: {
   </div>, document.body)
 }
 
-export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status, cacheSaving, nodeSession,
+export function ChatPanel({ snapshot, offlineRadioKey, messageSync, messageStatus, direct, status, cacheSaving, nodeSession,
   active, preferences, locale, readChannelKey, observationSource, mapPosition, navigationRequest, onActiveConversation, onContact, alertsEnabled,
   pathNodes, mapPathNodes = [], onPathMap }: Props) {
   const live = (snapshot.phase === 'ready' || snapshot.phase === 'syncing') && snapshot.device
     ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
   const last = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
-  const [offlineChoice, setOfflineChoice] = useState<RadioKey | '' | null>(null)
-  const [keys, setKeys] = useState<CachedRadio[]>([])
-  const [loadError, setLoadError] = useState('')
   const [selection, setSelection] = useState<{ key: RadioKey; id: string; searchTarget?: SearchTarget } | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [inboxCollapsed, setInboxCollapsed] = useState(false)
-  const radioKey = live ?? (offlineChoice === null ? last : offlineChoice || null)
+  const radioKey = live ?? (offlineRadioKey === undefined ? last : offlineRadioKey)
   const data = status.key === radioKey ? status.data : null
   const cacheLoad = status.key === radioKey ? status.cacheLoad : null
   const canSync = snapshot.phase === 'ready'
@@ -247,18 +245,18 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
     setSelection({ key: radioKey, id, searchTarget: messageId ? { id: messageId } : undefined })
     setInboxCollapsed(true)
   }
-  const syncControl = <button className="chat-sync" type="button" onClick={() => void messageSync.sync()}
-    title="Messages sync automatically while connected. Select to recheck."
-    disabled={messageStatus.syncing || (!canSync && !messageStatus.pending)}>
-    {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
-      ? canSync ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
-  </button>
+  const syncControl = (messageStatus.pending || messageStatus.error) ? (
+    <button className="chat-sync" type="button" onClick={() => void messageSync.sync()}
+      disabled={messageStatus.syncing || (!canSync && !messageStatus.pending)}>
+      {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
+        ? canSync ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
+    </button>
+  ) : null
 
   useEffect(() => {
     if (!navigationRequest) return
     setUnreadOnly(false)
     setInboxCollapsed(true)
-    setOfflineChoice(navigationRequest.key)
     setSelection({ key: navigationRequest.key, id: navigationRequest.id })
   }, [navigationRequest])
 
@@ -266,28 +264,6 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
     onActiveConversation?.(active ? radioKey : null, active ? selected?.id ?? null : null)
     return () => onActiveConversation?.(null, null)
   }, [active, radioKey, selected?.id, onActiveConversation])
-
-  useEffect(() => {
-    let active = true
-    async function readKeys() {
-      try {
-        const storage = await openRadioStorage()
-        try {
-          const saved = await storage.listRadios()
-          if (active) {
-            setKeys(saved)
-            setLoadError('')
-          }
-        } finally {
-          storage.close()
-        }
-      } catch (error) {
-        if (active) setLoadError(errorText(error))
-      }
-    }
-    void readKeys()
-    return () => { active = false }
-  }, [active, live, cacheSaving, messageStatus.syncing])
 
   useEffect(() => {
     if (active && radioKey) void direct.load(radioKey)
@@ -308,20 +284,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
           }} />}
         </div>
         <div id="chat-inbox">
-          {(!live || !selected || loadError) && <div className="message-controls">
-            {!live && (
-              <label className="chat-radio">Cached radio
-                <select value={radioKey ?? ''} onChange={(event) => {
-                  setOfflineChoice(keys.find(({ key }) => key === event.currentTarget.value)?.key ?? '')
-                }}>
-                  <option value="">Select a saved radio</option>
-                  {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
-                </select>
-              </label>
-            )}
-            {loadError && <p role="alert">{loadError}</p>}
-            {!selected && syncControl}
-          </div>}
+          {!selected && syncControl && <div className="message-controls">{syncControl}</div>}
           {radioKey && data && <>
             <ChatSearch key={radioKey} items={items} onOpen={chooseConversation} />
             <ConversationList items={inbox} selectedId={selected?.id} status={status} read={read} unreadOnly={unreadOnly}
@@ -336,7 +299,7 @@ export function ChatPanel({ snapshot, messageSync, messageStatus, direct, status
           <div className="state-message">
             <h2>Select a radio</h2>
             <button type="button" className="chat-sync" onClick={openRadioMenu}>Connect radio</button>
-            <p>Connect a radio or select a saved radio to browse chats.</p>
+            <p>Connect a radio or select a cached radio from the header to browse chats.</p>
           </div>
         </section>
       ) : cacheLoad?.state === 'error' && !data ? (
@@ -420,12 +383,13 @@ export function ChannelConversation({ snapshot, messageSync, messageStatus, dire
     ]
   const ownContact = snapshot.device && live === radioKey
     ? contactShareLink(snapshot.device.name, snapshot.device.publicKey, snapshot.device.type) : null
-  const syncControl = <button className="chat-sync" type="button" onClick={() => void messageSync.sync()}
-    title="Messages sync automatically while connected. Select to recheck."
-    disabled={messageStatus.syncing || (!canSync && !messageStatus.pending)}>
-    {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
-      ? canSync ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
-  </button>
+  const syncControl = (messageStatus.pending || messageStatus.error) ? (
+    <button className="chat-sync" type="button" onClick={() => void messageSync.sync()}
+      disabled={messageStatus.syncing || (!canSync && !messageStatus.pending)}>
+      {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
+        ? canSync ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
+    </button>
+  ) : null
 
   useEffect(() => {
     if (active) void direct.load(radioKey)
@@ -614,7 +578,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   const [savingNotification, setSavingNotification] = useState(false)
   const [readError, setReadError] = useState('')
   const [hideRepeats, setHideRepeats] = useState(false)
-  const [mentionName, setMentionName] = useState('')
   const [mentionCaret, setMentionCaret] = useState<MentionCaret | null>(null)
   const mentionListId = useId()
   const [search, setSearch] = useState('')
@@ -624,7 +587,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   const [reactionAnchor, setReactionAnchor] = useState<ReactionAnchor | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
-  const mentionPicker = useRef<HTMLDetailsElement>(null)
   const composingMention = useRef(false)
   const messageList = useRef<HTMLOListElement>(null)
   const positioned = useRef(false)
@@ -667,7 +629,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
   const mentionNames = useMemo(() => conversation.channel
     ? channelMentionNames(contacts, conversation.messages, conversation.channel.index, discoveries) : [],
   [contacts, conversation.channel, conversation.messages, discoveries])
-  const selectedMention = mentionNames.includes(mentionName) ? mentionName : ''
   const mentionQuery = active && isChannel && mentionCaret?.value === draft && !mentionCaret.dismissed
     ? channelMentionQuery(draft, mentionCaret.start, mentionCaret.end) : null
   const mentionPrefix = mentionQuery?.text.toLocaleLowerCase()
@@ -850,7 +811,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
     setMentionCaret(null)
     updateDraft(result.text)
     setActionError('')
-    if (mentionPicker.current) mentionPicker.current.open = false
     requestAnimationFrame(() => {
       composer.current?.focus()
       composer.current?.setSelectionRange(result.cursor, result.cursor)
@@ -859,7 +819,7 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
 
   async function resend(message: StoredMessage) {
     if (!conversation.channel || !message.channelOutgoing
-      || !window.confirm('Resend this message? The original may already have reached others. Live observations, when enabled, are best effort and do not confirm delivery.')) return
+      || !window.confirm('Resend this channel message?')) return
     await direct.sendChannel(radioKey, conversation.channel.index, conversation.channel.name, message.text, preferences.saveDrafts, true)
   }
 
@@ -1129,20 +1089,6 @@ function ConversationView({ conversation, discoveries, radioKey, options, direct
           <div className="chat-compose-field">
             {active && <ComposerTools ownContact={ownContact} contacts={contacts} channels={channels}
               readChannelKey={readChannelKey} mapPosition={mapPosition} insert={insertInDraft} />}
-            {isChannel && <details className="chat-mention-picker" ref={mentionPicker}>
-              <summary aria-label="Mention a name" title="Mention a name">@</summary>
-              <div className="chat-tool-panel">
-                {mentionNames.length ? <div className="chat-mention-choice">
-                  <label>Name to mention
-                    <select value={selectedMention} onChange={(event) => setMentionName(event.currentTarget.value)}>
-                      <option value="">Select a name</option>
-                      {mentionNames.map((name) => <option key={name} value={name}>{name}</option>)}
-                    </select>
-                  </label>
-                  <button type="button" disabled={!selectedMention} onClick={() => insertMention(selectedMention)}>Insert mention</button>
-                </div> : <p>No names available. Type <code>@[name]</code> to mention someone.</p>}
-              </div>
-            </details>}
             <textarea id={draftId} ref={composer} rows={1} value={draft} aria-label="Message"
               placeholder={`Message ${conversation.title}`}
               aria-describedby={draft ? `${byteCountId} ${draftErrorId}` : draftErrorId}
@@ -1259,8 +1205,7 @@ function MessageDetails({ message, matches, correlation, display, onPathMap }: {
       : scope.mode === 'unscoped' ? 'Explicitly unscoped' : 'Radio default'}</p>}
     {(outgoing?.error || channelOutgoing?.error) && <p className="chat-failed">{outgoing?.error || channelOutgoing?.error}</p>}
     {matches && <details>
-      <summary>{matches.length} matching queued receipts (possible repeats)</summary>
-      <p>Matching receipts can belong to separate messages. The radio may not queue every heard copy.</p>
+      <summary>{matches.length} matching queued receipts</summary>
       {preferences.pathMetadata && <ul>{matches.map((match) => <li key={match.id}>
         {match.receipt && <ReceiptPath receipt={match.receipt} />}
       </li>)}</ul>}
@@ -1309,22 +1254,16 @@ function ChannelMessageText({ text, ownName }: { text: string; ownName: string |
   })
 }
 
-function RxObservationDetails({ correlation, outgoing, preferences, formatTime, pathNodes, onPathMap }: {
+function RxObservationDetails({ correlation, preferences, formatTime, pathNodes, onPathMap }: {
   correlation: { entries: CapturedChannelObservation[]; matchingMessages: number }
   outgoing: boolean; preferences: AppPreferences; formatTime: ChatDisplay['formatTime']
   pathNodes: readonly PathNode[]; onPathMap?: (path: MapPath) => void
 }) {
   const [open, setOpen] = useState(false)
   return <details className="chat-meta" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>{correlation.entries.length} matching RX observation{correlation.entries.length === 1 ? '' : 's'} (possible repeats)</summary>
+    <summary>{correlation.entries.length} matching RX observation{correlation.entries.length === 1 ? '' : 's'}</summary>
     {open && <>
-      <p>Matched by channel key, timestamp, type and exact text. Packets may be missed or distinct messages
-        may match; short hashes and authentication codes can collide. This does not confirm delivery.</p>
-      {correlation.matchingMessages > 1 && <p>These observations match {correlation.matchingMessages} saved
-        messages and cannot be assigned uniquely.</p>}
-      {correlation.matchingMessages === 1 && <p>{outgoing
-        ? `${correlation.entries.length} possible echo${correlation.entries.length === 1 ? '' : 'es'}.`
-        : `${correlation.entries.length - 1} additional match${correlation.entries.length === 2 ? '' : 'es'} beyond the first; the original may not have been captured.`}</p>}
+      {correlation.matchingMessages > 1 && <p>Matches {correlation.matchingMessages} saved messages.</p>}
       <ul className="chat-observed-paths">{correlation.entries.map((entry) => <li key={entry.id}>
         <time dateTime={new Date(entry.receivedAt).toISOString()}>{formatTime(new Date(entry.receivedAt))}</time>
         {preferences.pathMetadata && <> · {routeLabel({ routeCode: entry.routeCode, typeCode: 5, version: 1 })}

@@ -4,7 +4,6 @@ import { roles } from '../map/nodes.ts'
 import type { CompanionSession } from '../radio/index.ts'
 import { advertCachePrefixLength } from '../radio/discovery-commands.ts'
 import type { AutoAddPolicy } from '../radio/discovery-commands.ts'
-import { cachedRadioLabel } from '../storage/index.ts'
 import type { RadioKey, StoredContact } from '../storage/index.ts'
 import { discoveryPathNodes, discoveryPosition, exportDiscoveries, filterDiscoveries, importDiscoveries } from './model.ts'
 import type { DiscoveryEntry } from './model.ts'
@@ -56,23 +55,17 @@ function nameForRadio(entry: DiscoveryEntry) {
 }
 
 export function DiscoveryPanel(props: DiscoveryProps) {
-  const { view, connected, openMap } = props
+  const { view, openMap } = props
   return (
     <div className="contact-workspace">
       <div className="contact-actions">
         <button type="button" onClick={openMap}>Show discovered nodes on map</button>
-        {!connected && <label>Cached radio
-          <select aria-label="Discovery cache radio" value={view.key ?? ''} onChange={(event) => view.choose(event.currentTarget.value)}>
-            <option value="">Select a saved radio</option>
-            {view.keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
-          </select>
-        </label>}
       </div>
       {view.error && <div className="contact-note" role="alert">
         <p>{view.error}</p><button type="button" onClick={view.refresh}>Retry loading discovery history</button>
       </div>}
       {view.key ? <DiscoveryBrowser key={view.key} {...props} radioKey={view.key} />
-        : <p className="contact-note">Connect a radio or choose a saved radio to browse its discovery history.</p>}
+        : <p className="contact-note">Connect a radio or choose a cached radio from the header to browse discovery history.</p>}
     </div>
   )
 }
@@ -275,12 +268,19 @@ function DiscoveryBrowser({
       <div className="contact-actions">
         <label>Import discovery JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={loadFile} /></label>
       </div>
-      <details className="contact-new">
+      <details className="contact-new" onToggle={(event) => {
+        if (event.currentTarget.open && !policy && ready && !busy) {
+          void act(async () => {
+            setPolicy(await session.getAutoAdd(radioKey))
+            setStatus('Radio auto-add policy loaded.')
+          })
+        }
+      }}>
         <summary>Radio auto-add policy</summary>
-        <button type="button" disabled={!ready || busy} onClick={() => void act(async () => {
+        {!policy && <button type="button" disabled={!ready || busy} onClick={() => void act(async () => {
           setPolicy(await session.getAutoAdd(radioKey))
           setStatus('Radio auto-add policy loaded.')
-        })}>Read auto-add policy</button>
+        })}>Read auto-add policy</button>}
         {policy && (
           <form key={JSON.stringify(policy)} onSubmit={savePolicy}>
             <fieldset disabled={!ready || busy}>

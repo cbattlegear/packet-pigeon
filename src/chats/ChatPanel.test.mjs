@@ -122,18 +122,15 @@ test('enables manual Bluetooth sync and preserves offline receipt retry', async 
     }
 
     const bluetooth = render('ready', 'bluetooth')
-    assert.doesNotMatch(button(bluetooth, 'Sync messages'), /\bdisabled\b/)
-    assert.match(button(bluetooth, 'Sync messages'), /Messages sync automatically while connected/)
+    assert.doesNotMatch(bluetooth, />Sync messages<\/button>/)
     assert.doesNotMatch(bluetooth, /Bluetooth sync limits|chat-sync-limits|Bluetooth may truncate/)
     const selectedBluetooth = render('ready', 'bluetooth', {
       data: { contacts: [], channels: [{ index: 1, name: 'Test' }], messages: [], drafts: [], preferences: null },
     })
     assert.doesNotMatch(selectedBluetooth, /Bluetooth sync limits|chat-sync-limits|message-controls/)
     assert.doesNotMatch(button(selectedBluetooth, 'Observe'), /\bdisabled\b/)
-    assert.doesNotMatch(button(render('ready', 'usb'), 'Sync messages'), /\bdisabled\b/)
     assert.doesNotMatch(button(render('ready', 'bluetooth', { pending: true }), 'Retry saving and sync'), /\bdisabled\b/)
-    assert.match(button(render('ready', 'bluetooth', { syncing: true }), 'Syncing messages…'), /\bdisabled\b/)
-    assert.match(button(render('idle', null), 'Sync messages'), /\bdisabled\b/)
+    assert.match(button(render('ready', 'bluetooth', { pending: true, syncing: true }), 'Syncing messages…'), /\bdisabled\b/)
     assert.doesNotMatch(button(render('idle', null, { pending: true }), 'Retry saving'), /\bdisabled\b/)
   } finally {
     await vite.close()

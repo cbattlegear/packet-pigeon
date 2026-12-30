@@ -125,7 +125,6 @@ test('uses the local bridge for a TCP companion session, durable message sync an
   await target.getByRole('group', { name: 'Message reactions' }).getByText('👍 1', { exact: true }).waitFor()
   await target.getByRole('group', { name: 'Message reactions' }).getByText('👍 1', { exact: true }).click()
   await target.getByText('Bob', { exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
   holdEmpty = true
   const empty = once(queueEvents, 'empty', { signal: AbortSignal.timeout(15_000) })
   queued.push([...receipt.slice(0, 11), ...Buffer.from('North: Prompt reply')])
@@ -133,7 +132,7 @@ test('uses the local bridge for a TCP companion session, durable message sync an
   await empty
   await conversation.getByText('Prompt reply', { exact: true }).waitFor({ timeout: 1500 })
   finishEmpty()
-  await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+  await page.getByRole('status', { name: 'Sync status' }).waitFor({ state: 'detached' })
   queued.push([...receipt.slice(0, 11), ...Buffer.from('North: Queued during reconnect')])
   const reconnected = once(radio, 'connection')
   for (const socket of connected) socket.destroy()

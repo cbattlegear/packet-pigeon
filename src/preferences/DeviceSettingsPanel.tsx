@@ -149,9 +149,6 @@ function DeviceSettings({ device, session, ready, radioBusy, contactCount, chann
       setNotice('No changes to save.')
       return
     }
-    if ((edits.radio || edits.repeat !== undefined || edits.txPower !== undefined || edits.pathWidth !== undefined ||
-      edits.position || edits.advertLocation === true || edits.telemetry) &&
-      !window.confirm('Save these radio settings? Radio parameters affect which mesh you can reach. The advert and telemetry settings control what other nodes can see.')) return
     void run(async () => {
       const saved = await session.saveDevicePreferences(publicKey, edits)
       setResults(saved)
@@ -160,7 +157,7 @@ function DeviceSettings({ device, session, ready, radioBusy, contactCount, chann
     })
   }
 
-  function saveAdvanced(edits: AdvancedDeviceEdits, confirmation: string, reload = true) {
+  function saveAdvanced(edits: AdvancedDeviceEdits, confirmation?: string, reload = true) {
     if (disabled) return
     if (!Object.values(edits).some((value) => value !== undefined)) {
       setResults([])
@@ -168,7 +165,7 @@ function DeviceSettings({ device, session, ready, radioBusy, contactCount, chann
       setNotice('No changes to save.')
       return
     }
-    if (!window.confirm(confirmation)) return
+    if (confirmation && !window.confirm(confirmation)) return
     void run(async () => {
       const saved = await session.saveDevicePreferences(publicKey, {}, edits)
       setResults(saved)
@@ -243,14 +240,18 @@ function DeviceSettings({ device, session, ready, radioBusy, contactCount, chann
       </fieldset>
       <div className="device-actions"><button type="submit" disabled={disabled}>Save radio settings</button></div>
     </form>
-    <details>
+    <details onToggle={(event) => {
+      if (event.currentTarget.open && !details && !disabled) void run(readDetails)
+    }}>
       <summary>Advanced radio settings</summary>
       <div className="device-advanced">
-        <div className="device-actions">
-          <button type="button" disabled={disabled} onClick={() => void run(readDetails)}>Read advanced settings</button>
-        </div>
         {details && <AdvancedSettings details={details} disabled={disabled} firmware={capabilities.firmwareProtocolVersion}
           save={saveAdvanced} />}
+        {(!details || error) && <div className="device-actions">
+          <button type="button" disabled={disabled} onClick={() => void run(readDetails)}>
+            {details ? 'Reload advanced settings' : 'Read advanced settings'}
+          </button>
+        </div>}
       </div>
     </details>
     {pending && <p role="status">Working with the radio…</p>}
@@ -266,7 +267,7 @@ function DeviceSettings({ device, session, ready, radioBusy, contactCount, chann
 
 function AdvancedSettings({ details, firmware, disabled, save }: {
   details: DeviceDetails; firmware: number; disabled: boolean
-  save: (edits: AdvancedDeviceEdits, confirmation: string, reload?: boolean) => void
+  save: (edits: AdvancedDeviceEdits, confirmation?: string, reload?: boolean) => void
 }) {
   const { region, gps, wifi } = details
   return <>
@@ -274,7 +275,7 @@ function AdvancedSettings({ details, firmware, disabled, save }: {
       <legend>Radio clock</legend>
       {details.clock === null ? <p>The radio clock is unavailable.</p> : <>
         <p>Last read {new Date(details.clock * 1_000).toLocaleString()}</p>
-        <button type="button" onClick={() => save({ syncClock: true }, 'Advance the radio clock to this browser’s current time?')}>
+        <button type="button" onClick={() => save({ syncClock: true })}>
           Sync radio clock
         </button>
       </>}
@@ -303,7 +304,7 @@ function AdvancedSettings({ details, firmware, disabled, save }: {
         save({
           gpsEnabled: enabled === gps.enabled ? undefined : enabled,
           gpsIntervalSeconds: interval === gps.intervalSeconds ? undefined : interval,
-        }, 'Save GPS settings on this radio?')
+        })
       }}>
         <label className="preference-check"><input type="checkbox" name="gps" defaultChecked={gps.enabled} /> Enable GPS</label>
         {gps.intervalSeconds !== null &&
