@@ -128,7 +128,7 @@ export function ImportShare({ snapshot, session, close }: {
   return <ShareModal title="Import MeshCore share" close={close}>
     {preview?.kind !== 'setup' && <form onSubmit={(event) => { event.preventDefault(); review(source, true) }}>
       <label>MeshCore link
-        <input type="text" value={source} onChange={(event) => {
+        <input type="password" value={source} onChange={(event) => {
           const value = event.currentTarget.value
           setSource(value)
           review(value, true)

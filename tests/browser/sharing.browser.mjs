@@ -66,9 +66,11 @@ test('round-trips a contact QR through the import preview without writing to a d
   await importer.getByRole('heading', { name: 'Contact Test contact' }).waitFor()
   assert(await importer.getByRole('button', { name: 'Add contact' }).isDisabled())
   await importer.getByRole('button', { name: 'Discard preview' }).click()
-  await importer.getByLabel('MeshCore link').fill('javascript:alert(1)')
+  const linkInput = importer.getByLabel('MeshCore link')
+  assert.equal(await linkInput.getAttribute('type'), 'password')
+  await linkInput.fill('javascript:alert(1)')
   await importer.getByRole('alert').getByText('Enter a MeshCore contact or channel share link.').waitFor()
-  await importer.getByLabel('MeshCore link')
+  await linkInput
     .fill('meshcore://channel/add?name=Local&secret=abcdef1234567890abcdef1234567890&region_scope=local')
   await importer.getByRole('checkbox', { name: /Join without the provided region scope/ }).waitFor()
   assert.equal(await importer.getByText('abcdef1234567890abcdef1234567890', { exact: false }).count(), 0)

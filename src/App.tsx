@@ -110,7 +110,7 @@ function App() {
   const [cachedRadios, setCachedRadios] = useState<CachedRadio[]>([])
   const [offlineChoice, setOfflineChoice] = useState<RadioKey | '' | null>(null)
   const [cacheRevision, setCacheRevision] = useState(0)
-  const [initialTerrain] = useState(() => window.location.hash.slice(1).toLowerCase() === 'tools')
+  const [terrainRequest, setTerrainRequest] = useState(() => window.location.hash.slice(1).toLowerCase() === 'tools' ? 1 : 0)
   const [{ activeSection, hasOpenedChats, hasOpenedMap, hasOpenedContacts, hasOpenedDiscovery, hasOpenedDiagnostics }, setNavigation] = useState(() => {
     const activeSection = sectionFromHash()
     return {
@@ -379,10 +379,12 @@ function App() {
 
   useEffect(() => {
     const updateSection = () => {
+      const hash = window.location.hash.slice(1).toLowerCase()
       const activeSection = sectionFromHash()
       setShareDialog(null)
       setSetupError('')
-      if (activeSection !== 'Map') setDisplayPath(null)
+      if (activeSection !== 'Map' || hash === 'tools') setDisplayPath(null)
+      if (hash === 'tools') setTerrainRequest((value) => value + 1)
       activateSection(activeSection)
     }
     window.addEventListener('hashchange', updateSection)
@@ -717,7 +719,7 @@ function App() {
                 <h1>Map</h1>
               </div>
               <Suspense fallback={<StateMessage kind="loading" title="Loading map" description="Opening the map and terrain tools." />}>
-                <MapWorkspace radioNodes={radioNodes} initialTerrain={initialTerrain}
+                <MapWorkspace radioNodes={radioNodes} terrainRequest={terrainRequest}
                   mapData={mapData} setMapData={setMapData}
                   savedContactKeys={savedContactKeys}
                   onOpenContact={(contactKey) => {
