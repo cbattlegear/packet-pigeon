@@ -1,3 +1,4 @@
+import { selectCachedRadio } from './workspace-menu.mjs'
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
@@ -50,7 +51,7 @@ async function offline(page) {
   await page.goto(`${url}#channels`)
   await seed(page)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('button', { name: 'Actions for Public', exact: true }).waitFor()
 }
 
@@ -345,16 +346,10 @@ test('ready-radio actions require confirmation, preserve rename hooks, and repor
   await page.getByRole('menuitem', { name: 'Delete channel' }).click()
   assert.deepEqual(await page.evaluate(() => window.calls), [])
   await actions().click()
-  page.once('dialog', (dialog) => void dialog.dismiss())
-  await page.getByRole('menuitem', { name: 'Share link or QR code' }).click()
-  assert.deepEqual(await page.evaluate(() => window.calls), [])
-  await actions().click()
-  page.once('dialog', (dialog) => void dialog.accept())
   await page.getByRole('menuitem', { name: 'Share link or QR code' }).click()
   await page.getByRole('alert').getByText('Share key unavailable. Retry.').waitFor()
   await page.evaluate(() => { window.shareAvailable = true })
   await actions().click()
-  page.once('dialog', (dialog) => void dialog.accept())
   await page.getByRole('menuitem', { name: 'Share link or QR code' }).click()
   const share = page.getByRole('dialog', { name: 'Share MeshCore link' })
   await share.waitFor()

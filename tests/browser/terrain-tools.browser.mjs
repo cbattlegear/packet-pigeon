@@ -2,9 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
-import { openWorkspaceMenu } from './workspace-menu.mjs'
 
-test('Tools puts the calculator first and returns to it after picking a point on the map', async (t) => {
+test('Terrain tools toggle opens the calculator above the map and returns to it after picking a point', async (t) => {
   const server = await createServer({ server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' })
   t.after(() => server.close())
   await server.listen()
@@ -20,8 +19,7 @@ test('Tools puts the calculator first and returns to it after picking a point on
   await page.goto(`${server.resolvedUrls.local[0]}#map`)
   const map = page.getByRole('region', { name: 'Node and terrain map' })
   await map.waitFor()
-  await openWorkspaceMenu(page, 'More')
-  await page.getByRole('link', { name: 'Terrain & coverage', exact: true }).click()
+  await page.getByRole('button', { name: 'Terrain tools', exact: true }).click()
   const calculator = page.getByRole('region', { name: 'Line of sight and coverage' })
   await calculator.waitFor()
   assert.ok(await calculator.evaluate((element) => element.getBoundingClientRect().top < innerHeight / 2))
@@ -48,14 +46,6 @@ test('Tools puts the calculator first and returns to it after picking a point on
   await calculate.click()
   await calculator.getByRole('img', { name: 'Terrain profile with an overlaid line between the two antennas' }).waitFor()
   await calculator.getByRole('button', { name: 'View path on map' }).click()
-  const back = page.getByRole('button', { name: 'Back to calculator' })
-  assert.ok(await back.evaluate((element) => {
-    const { top, bottom } = element.getBoundingClientRect()
-    const header = document.querySelector('.app-header').getBoundingClientRect()
-    return top >= header.bottom && bottom <= innerHeight
-  }))
-  await back.click()
   assert.equal(await start.inputValue(), '47')
-  assert.ok(await calculator.evaluate((element) => document.activeElement === element))
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 })

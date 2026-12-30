@@ -37,11 +37,11 @@ function formatPosition(position: Coordinates) {
 }
 
 export default function MapWorkspace({
-  radioNodes = emptyNodes, radioPosition = null, showTerrain = false, contactFocus = null, discoveryRequest = 0, onSharePosition,
+  radioNodes = emptyNodes, radioPosition = null, initialTerrain = false, contactFocus = null, discoveryRequest = 0, onSharePosition,
   displayPath = null, clearPath, traceSelection = emptyNodes, changeTraceSelection, reviewTrace,
   mapData, setMapData, savedContactKeys, onOpenContact,
 }: {
-  radioNodes?: readonly MapNode[]; radioPosition?: Coordinates | null; showTerrain?: boolean
+  radioNodes?: readonly MapNode[]; radioPosition?: Coordinates | null; initialTerrain?: boolean
   contactFocus?: { position: Coordinates; terrain: boolean } | null
   discoveryRequest?: number
   onSharePosition?: (position: Coordinates) => void
@@ -56,6 +56,7 @@ export default function MapWorkspace({
   onOpenContact?: (publicKey: string) => void
 }) {
   const { local: localNodes, public: publicNodes } = mapData
+  const [showTerrain, setShowTerrain] = useState(initialTerrain)
   const [favorites, setFavorites] = useState(savedFavorites)
   const [source, setSource] = useState<NodeSource>('local')
   const [search, setSearch] = useState('')
@@ -137,7 +138,10 @@ export default function MapWorkspace({
     setAppliedContactFocus(contactFocus)
     if (contactFocus) {
       setFocus(contactFocus.position)
-      if (contactFocus.terrain) putCoordinate('start', contactFocus.position)
+      if (contactFocus.terrain) {
+        setShowTerrain(true)
+        putCoordinate('start', contactFocus.position)
+      }
     }
   }
   if (appliedDiscoveryRequest !== discoveryRequest) {
@@ -239,7 +243,8 @@ export default function MapWorkspace({
 
   const mapView = <div className="map-browser" key="map" ref={mapBrowser}>
       <div className="map-toolbar">
-        {!displayPath && showTerrain && <button type="button" onClick={viewPlanner}>Back to calculator</button>}
+        {!displayPath && <button type="button" aria-pressed={showTerrain}
+          onClick={() => setShowTerrain((open) => !open)}>Terrain tools</button>}
         <button type="button" onClick={() => setFocus([...fitPositions])} disabled={!fitPositions.length}>Fit points</button>
         {!displayPath && <>
           <label><span id="map-source-label">Node source</span>
@@ -431,7 +436,8 @@ export default function MapWorkspace({
 
   return (
     <section className="map-workspace" id="map" aria-label="Map and terrain">
-      {showTerrain && !displayPath ? [terrainView, mapView] : [mapView, !displayPath && terrainView]}
+      {showTerrain && !displayPath && terrainView}
+      {mapView}
     </section>
   )
 }

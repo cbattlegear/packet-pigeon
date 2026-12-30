@@ -3,8 +3,8 @@ import type { FormEvent, ReactNode } from 'react'
 import type { CompanionSession, CompanionSnapshot } from '../radio/index.ts'
 import type { SessionCache } from '../integration/session-cache.ts'
 import { makeChannelSecret, secretHex } from '../radio/channel-commands.ts'
-import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey, validChannelRetentionSettings, validChannelScopeSettings } from '../storage/index.ts'
-import type { CachedRadio, ChannelScopeSetting, RadioData, RadioKey, StoredChannel, StoredRegionKey } from '../storage/index.ts'
+import { openRadioStorage, radioKeyFromPublicKey, validChannelRetentionSettings, validChannelScopeSettings } from '../storage/index.ts'
+import type { ChannelScopeSetting, RadioData, RadioKey, StoredChannel, StoredRegionKey } from '../storage/index.ts'
 import { validateChannelScope } from '../radio/channel-scope.ts'
 import type { ChannelScope } from '../radio/channel-scope.ts'
 import { observedChannelSenders } from './senders.ts'
@@ -24,6 +24,7 @@ const retentionChoices = [
 
 type Props = {
   snapshot: CompanionSnapshot
+  offlineRadioKey: RadioKey | null
   session: Pick<CompanionSession, 'createChannel' | 'changeChannel' | 'readChannelShareKey'>
   cache: Pick<SessionCache, 'renameChannelRetention'>
   cacheSaving: boolean
@@ -36,12 +37,10 @@ type Props = {
   onRadioNavigationHandled?: () => void
 }
 
-export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSyncing, onBlockedSendersChanged, onImport,
+export function ChannelsPanel({ snapshot, offlineRadioKey, session, cache, cacheSaving, messageSyncing, onBlockedSendersChanged, onImport,
   active = true, conversation, radioNavigation, onRadioNavigationHandled }: Props) {
   const live = snapshot.phase === 'ready' ? snapshot.device : null
   const liveKey = live ? radioKeyFromPublicKey(live.publicKey) : null
-  const [choice, setChoice] = useState('')
-  const [keys, setKeys] = useState<CachedRadio[]>([])
   const [cached, setCached] = useState<{ key: string; data: RadioData | null } | null>(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
@@ -59,7 +58,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
   } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const actionTrigger = useRef<HTMLButtonElement | null>(null)
-  const key = liveKey ?? choice
+  const key = liveKey ?? offlineRadioKey ?? ''
   const [previousKey, setPreviousKey] = useState(key)
   if (share && share.key !== liveKey) setShare(null)
   if (previousKey !== key) {
@@ -113,7 +112,6 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
 
   useEffect(() => {
     if (!radioNavigation) return
-    setChoice(radioNavigation.key)
     onRadioNavigationHandled?.()
   }, [radioNavigation, onRadioNavigationHandled])
 
@@ -123,9 +121,8 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
       try {
         const storage = await openRadioStorage()
         try {
-          const [all, data] = await Promise.all([storage.listRadios(), key ? storage.read(radioKeyFromPublicKey(key)) : null])
+          const data = key ? await storage.read(radioKeyFromPublicKey(key)) : null
           if (active) {
-            setKeys(all)
             setCached(key ? { key, data } : null)
             setError('')
           }
@@ -211,7 +208,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
   }
 
   async function shareChannel(channel: StoredChannel) {
-    if (!liveKey || busy || !window.confirm(`Show a link and QR code for "${channel.name}"? They include the channel key and can be used to join.`)) return
+    if (!liveKey || busy) return
     setBusy(true)
     setError('')
     try {
@@ -333,12 +330,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
     {share && liveKey === share.key && <ShareCode link={share.link} privateChannel close={() => setShare(null)} />}
     <aside className="channel-browser" aria-label="Channel list">
     <div className="channel-toolbar">
-    {live ? <p className="channel-meta">{live.name || 'Connected radio'} · {channels.length}/{live.capabilities.maxChannels} slots</p>
-      : <label>Cached radio <select value={choice} onChange={(event) => {
-        setChoice(event.currentTarget.value); setSecret(''); setStatus('')
-      }}><option value="">Select a saved radio</option>
-        {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
-      </select></label>}
+    {live && <p className="channel-meta">{live.name || 'Connected radio'} · {channels.length}/{live.capabilities.maxChannels} slots</p>}
     <div className="channel-toolbar-actions">
       {key && <button type="button" onClick={() => openEditor('blocked')}>Blocked names{blocked.size ? ` (${blocked.size})` : ''}</button>}
       {onImport && <button type="button" onClick={onImport}>Import link or QR code</button>}
@@ -504,7 +496,7 @@ export function ChannelsPanel({ snapshot, session, cache, cacheSaving, messageSy
         {!blocked.size && <p>No blocked names.</p>}
       </ChannelDialog>}
     </>}
-    {!key && <div className="channel-empty">Select a saved radio or connect one.</div>}
+    {!key && <div className="channel-empty">Connect a radio or select a cached radio from the header.</div>}
     {currentEditor?.mode === 'create' && <ChannelDialog title="Add channel" close={() => setEditor(null)}>
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}

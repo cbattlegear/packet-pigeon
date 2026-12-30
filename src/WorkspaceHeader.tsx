@@ -42,7 +42,7 @@ export function WorkspaceHeader({ section, connection, deviceLabel, connected, c
 }) {
   const link = (destination: Section) => <a key={destination} href={`#${destination.toLowerCase()}`}
     onClick={() => onSelectSection?.(destination)}
-    aria-current={section === destination ? 'page' : undefined}>{destination === 'Tools' ? 'Terrain & coverage' : destination}</a>
+    aria-current={section === destination ? 'page' : undefined}>{destination}</a>
   return <header className="app-header">
     <a href="#chats" className="brand" onClick={() => onSelectSection?.('Chats')}>Packet Pigeon</a>
     <nav className="workspace-nav" aria-label="Main navigation">

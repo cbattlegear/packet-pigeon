@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
-import { openWorkspaceMenu } from './workspace-menu.mjs'
+import { openWorkspaceMenu, selectCachedRadio } from './workspace-menu.mjs'
 
 let server
 let browser
@@ -237,7 +237,6 @@ for (const transport of ['usb', 'bluetooth']) {
       }
       const pane = page.getByRole('region', { name: 'Conversation with D3skt Pong' })
       await pane.waitFor()
-      await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
       await page.getByRole('button', { name: 'Enable alerts' }).click()
       const unfocused = notificationOrder === 'after-ack'
       const hidden = transport === 'bluetooth' && !unfocused
@@ -321,7 +320,7 @@ for (const transport of ['usb', 'bluetooth']) {
       assert.equal(await page.evaluate(() => window.receiveFixture.sends), 1)
       assert.equal(await draft.inputValue(), '')
       await page.evaluate(() => window.receiveFixture.finishQueue())
-      await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      await page.getByRole('status', { name: 'Sync status' }).waitFor({ state: 'detached' })
 
       await page.evaluate(() => window.receiveFixture.burst())
       await deliver()
@@ -331,7 +330,7 @@ for (const transport of ['usb', 'bluetooth']) {
       assert.equal(await pane.getByText('burst two', { exact: true }).count(), 1)
       assert.equal(await page.evaluate(() => window.receiveFixture.sends), 1)
       await page.evaluate(() => window.receiveFixture.finishQueue())
-      await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      await page.getByRole('status', { name: 'Sync status' }).waitFor({ state: 'detached' })
       assert.equal(await page.evaluate(() => window.receiveFixture.noticeCount), 0)
 
       await page.evaluate(() => window.receiveFixture.disconnect())
@@ -341,7 +340,7 @@ for (const transport of ['usb', 'bluetooth']) {
       await pane.getByText('reconnected pong', { exact: true }).waitFor({ timeout: 1500 })
       assert.equal(await page.evaluate(() => window.receiveFixture.sends), 1)
       await page.evaluate(() => window.receiveFixture.finishQueue())
-      await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
+      await page.getByRole('status', { name: 'Sync status' }).waitFor({ state: 'detached' })
       assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), [])
       if (transport === 'usb' && notificationOrder === 'after-ack') {
         const otherKey = 'cd'.repeat(32)
@@ -365,8 +364,7 @@ for (const transport of ['usb', 'bluetooth']) {
         assert.equal(await pane.getByText('deferred pong', { exact: true }).count(), 0)
         await page.getByText(/Could not save radio data/).waitFor()
         await disconnect()
-        const selectedRadio = page.getByRole('combobox', { name: /Cached radio/ })
-        await selectedRadio.selectOption(otherKey)
+        await selectCachedRadio(page, otherKey)
         await page.getByText('Other radio message', { exact: true }).last().waitFor()
         await page.evaluate(() => {
           window.receiveFixture.failSave = false
@@ -379,12 +377,10 @@ for (const transport of ['usb', 'bluetooth']) {
         assert.equal(await page.locator('.notices').getByRole('button', { name: 'Retry saving', exact: true }).isDisabled(), true)
         assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), ['shown'])
         await page.evaluate(() => window.receiveFixture.finishSave())
-        await page.getByRole('button', { name: 'Sync messages', exact: true }).waitFor()
-        assert.equal(await page.getByText(/A received message is not saved/).count(), 0)
+        await page.getByText(/A received message is not saved/).waitFor({ state: 'detached' })
         assert.deepEqual(await page.evaluate(() => window.receiveFixture.unsavedAlertTransitions), ['shown', 'hidden'])
-        assert.equal(await selectedRadio.inputValue(), otherKey)
         assert.equal(await page.getByText('deferred pong', { exact: true }).count(), 0)
-        await selectedRadio.selectOption('ab'.repeat(32))
+        await selectCachedRadio(page, 'ab'.repeat(32))
         await pane.getByText('deferred pong', { exact: true }).waitFor()
         assert.equal(await pane.getByText('deferred pong', { exact: true }).count(), 1)
       } else await disconnect()

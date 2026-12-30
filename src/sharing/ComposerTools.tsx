@@ -40,8 +40,6 @@ export function ComposerTools(props: Props) {
 function ComposerShareDialog({ ownContact, contacts, channels, readChannelKey, mapPosition, insert, close }: Props & {
   close: () => void
 }) {
-  const [contactKey, setContactKey] = useState('')
-  const [channelIndex, setChannelIndex] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [quick, setQuick] = useState(readQuickMessages)
@@ -58,8 +56,6 @@ function ComposerShareDialog({ ownContact, contacts, channels, readChannelKey, m
     const link = contactShareLink(contact.name, contact.publicKey, contact.details?.type)
     return link ? [{ ...contact, link }] : []
   })
-  const contact = contactOptions.find(({ publicKey }) => publicKey === contactKey)
-  const channel = channels.find(({ index }) => String(index) === channelIndex)
 
   function add(text: string) {
     if (!mounted.current) return
@@ -68,10 +64,8 @@ function ComposerShareDialog({ ownContact, contacts, channels, readChannelKey, m
     else close()
   }
 
-  async function shareChannel() {
-    if (!channel || !readChannelKey || busy || !window.confirm(
-      `Add an invitation to "${channel.name}"? The link contains the channel key. It may be stored in the draft and in chat history after sending.`,
-    )) return
+  async function shareChannel(channel: StoredChannel) {
+    if (!readChannelKey || busy) return
     setBusy(true)
     setError('')
     try {
@@ -85,7 +79,7 @@ function ComposerShareDialog({ ownContact, contacts, channels, readChannelKey, m
   }
 
   function locate() {
-    if (busy || !window.confirm('Look up your current position and add it to the draft?')) return
+    if (busy) return
     if (!navigator.geolocation) {
       setError('Browser location is unavailable.')
       return
@@ -134,23 +128,27 @@ function ComposerShareDialog({ ownContact, contacts, channels, readChannelKey, m
         <button type="button" disabled={!ownContact} onClick={() => { if (ownContact) add(ownContact) }}>My contact</button>
         <button type="button" onClick={locate}>My current location</button>
         <button type="button" disabled={!mapPosition} onClick={() => {
-          if (mapPosition && window.confirm('Add the selected map coordinates to the draft?')) add(locationLink(mapPosition))
+          if (mapPosition) add(locationLink(mapPosition))
         }}>Selected map location</button>
       </div>
       <label>Contact to share
-        <select value={contactKey} onChange={(event) => setContactKey(event.currentTarget.value)}>
+        <select value="" onChange={(event) => {
+          const picked = contactOptions.find(({ publicKey }) => publicKey === event.currentTarget.value)
+          if (picked) add(picked.link)
+        }}>
           <option value="">Select a contact</option>
           {contactOptions.map(({ name, publicKey }) => <option key={publicKey} value={publicKey}>{name}</option>)}
         </select>
       </label>
-      <button type="button" disabled={!contact} onClick={() => { if (contact) add(contact.link) }}>Add contact link</button>
       <label>Channel to share
-        <select value={channelIndex} disabled={!readChannelKey} onChange={(event) => setChannelIndex(event.currentTarget.value)}>
+        <select value="" disabled={!readChannelKey} onChange={(event) => {
+          const picked = channels.find(({ index }) => String(index) === event.currentTarget.value)
+          if (picked) void shareChannel(picked)
+        }}>
           <option value="">Select a channel</option>
           {channels.map(({ index, name }) => <option key={index} value={index}>{name}</option>)}
         </select>
       </label>
-      <button type="button" disabled={!channel || !readChannelKey} onClick={() => void shareChannel()}>Add channel link</button>
       {!readChannelKey && <p>Connect to the radio to share a channel key.</p>}
     </fieldset>
     <fieldset disabled={busy}>

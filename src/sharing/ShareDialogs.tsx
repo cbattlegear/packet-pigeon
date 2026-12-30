@@ -75,15 +75,20 @@ export function ImportShare({ snapshot, session, close }: {
   const [error, setError] = useState('')
   const radio = snapshot.phase === 'ready' ? snapshot.device : null
 
-  function review(text: string) {
-    setSource('')
+  function review(text: string, keepSource = false) {
     setPreview(null)
     setUnscoped(false)
     setError('')
     setMessage('')
+    if (!text.trim()) {
+      setSource('')
+      return
+    }
     try {
       setPreview(parseCompanionSetup(text) ?? parseMeshCoreShare(text))
+      setSource('')
     } catch (error) {
+      if (!keepSource) setSource('')
       setError(error instanceof Error ? error.message : 'The link could not be read.')
     }
   }
@@ -121,13 +126,16 @@ export function ImportShare({ snapshot, session, close }: {
   }
 
   return <ShareModal title="Import MeshCore share" close={close}>
-    {preview?.kind !== 'setup' && <form onSubmit={(event) => { event.preventDefault(); review(source) }}>
+    {preview?.kind !== 'setup' && <form onSubmit={(event) => { event.preventDefault(); review(source, true) }}>
       <label>MeshCore link
-        <input type="password" value={source} onChange={(event) => setSource(event.currentTarget.value)}
+        <input type="text" value={source} onChange={(event) => {
+          const value = event.currentTarget.value
+          setSource(value)
+          review(value, true)
+        }}
           autoComplete="off" maxLength={32768} disabled={saving || reading || scanning} />
       </label>
       <div className="share-actions">
-        <button disabled={!source.trim() || saving || reading || scanning}>Review link</button>
         <button type="button" disabled={saving || reading || scanning}
           onClick={() => void read(() => navigator.clipboard.readText(), 'Clipboard access failed. Paste the link into the field instead.')}>
           Read clipboard

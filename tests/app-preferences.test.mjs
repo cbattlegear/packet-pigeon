@@ -18,8 +18,8 @@ test('restores explicitly selected preferences', () => {
     chatPreviews: false, pathMetadata: false, regionMetadata: false,
   }
   assert.deepEqual(parseAppPreferences(JSON.stringify(preferences)), {
+    ...defaultPreferences,
     ...preferences,
-    syncedMessageAlerts: false, discoveredContactAlerts: false, fullStorageAlerts: false,
   })
 })
 

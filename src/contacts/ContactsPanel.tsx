@@ -5,8 +5,8 @@ import { mapPosition, roles } from '../map/nodes.ts'
 import type { Coordinates, NodeRole } from '../map/nodes.ts'
 import { distanceBetween } from '../map/terrain.ts'
 import type { CompanionSnapshot } from '../radio/index.ts'
-import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { CachedRadio, ContactPreferenceEdit, RadioData, RadioKey, StoredContact } from '../storage/index.ts'
+import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
+import type { ContactPreferenceEdit, RadioData, RadioKey, StoredContact } from '../storage/index.ts'
 import { contactEntries, contactPosition, contactRole, contactRoute, roleLabel, visibleContacts } from './model.ts'
 import type { ContactEntry, ContactSort } from './model.ts'
 import { contactShareLink } from '../sharing/meshcoreLinks.ts'
@@ -26,6 +26,7 @@ import './contacts.css'
 
 type ContactsProps = {
   snapshot: CompanionSnapshot
+  offlineRadioKey: RadioKey | null
   session: ContactRadioSession & TelemetrySession & RemoteNodeSession
   messageSync: RepeaterMessageSync
   cacheSaving: boolean
@@ -45,8 +46,8 @@ type ContactsProps = {
   discoveredRadio?: RadioKey | null
 }
 
-type CacheView = { keys: CachedRadio[]; key: RadioKey | null; data: RadioData | null; error: string | null }
-const emptyCache: CacheView = { keys: [], key: null, data: null, error: null }
+type CacheView = { key: RadioKey | null; data: RadioData | null; error: string | null }
+const emptyCache: CacheView = { key: null, data: null, error: null }
 const noContacts: StoredContact[] = []
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
@@ -81,17 +82,15 @@ function exportContacts(contacts: readonly ContactEntry[]) {
   setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
 
-export function ContactsPanel({ onMessage, snapshot, session, messageSync, cacheSaving, messageSyncing, messageSending, onMap, onImport, onShare,
+export function ContactsPanel({ onMessage, snapshot, offlineRadioKey, session, messageSync, cacheSaving, messageSyncing, messageSending, onMap, onImport, onShare,
   radioNavigation, onRadioNavigationHandled, onPathMap, mapPathNodes, discoveredHops, discoveredRadio,
   messageStatus, active }: ContactsProps) {
   const live = snapshot.phase === 'ready' || snapshot.phase === 'syncing' ? snapshot.device : null
   const liveKey = live ? radioKeyFromPublicKey(live.publicKey) : null
-  const [offlineChoice, setOfflineChoice] = useState<RadioKey | '' | null>(null)
   const [cache, setCache] = useState(emptyCache)
   const [refresh, setRefresh] = useState(0)
   const lastSessionKey = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
-  const offlineKey = offlineChoice === null ? lastSessionKey : offlineChoice || null
-  const radioKey = liveKey ?? offlineKey
+  const radioKey = liveKey ?? offlineRadioKey
   const data = cache.key === radioKey ? cache.data : null
   const syncContacts = liveKey !== null && snapshot.progress?.stage !== 'contacts'
   const liveContacts = useMemo(() => snapshot.contacts.map(storedContact), [snapshot.contacts])
@@ -115,7 +114,6 @@ export function ContactsPanel({ onMessage, snapshot, session, messageSync, cache
 
   useEffect(() => {
     if (!radioNavigation) return
-    setOfflineChoice(radioNavigation.key)
     if (radioNavigation.contactKey) setContactTarget(radioNavigation)
     onRadioNavigationHandled?.()
   }, [radioNavigation, onRadioNavigationHandled])
@@ -126,10 +124,8 @@ export function ContactsPanel({ onMessage, snapshot, session, messageSync, cache
       try {
         const storage = await openRadioStorage()
         try {
-          const [keys, data] = await Promise.all([
-            storage.listRadios(), radioKey ? storage.read(radioKey) : null,
-          ])
-          if (active) setCache({ keys, key: radioKey, data, error: null })
+          const data = radioKey ? await storage.read(radioKey) : null
+          if (active) setCache({ key: radioKey, data, error: null })
         } finally {
           storage.close()
         }
@@ -153,15 +149,7 @@ export function ContactsPanel({ onMessage, snapshot, session, messageSync, cache
 
   const radioContext = live ? <p className="contact-meta" title={live.name || 'Connected radio'}>{live.capabilities.maxContacts
         ? `${contacts.length} of ${live.capabilities.maxContacts} contact slots` : `${contacts.length} contacts`}</p>
-        : cache.keys.length > 0 && <label className="contact-radio">Cached radio
-          <select value={offlineKey ?? ''} onChange={(event) => {
-            const key = cache.keys.find(({ key }) => key === event.currentTarget.value)?.key
-            setOfflineChoice(key ?? '')
-          }}>
-            <option value="">Select a saved radio</option>
-            {cache.keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
-          </select>
-        </label>
+        : null
   return (
         <ContactBrowser
           key={`${radioKey}:${contactTarget?.key === radioKey ? contactTarget.sequence : ''}`}
@@ -428,8 +416,8 @@ function ContactBrowser({ onMessage, radioKey, radioContext, cacheError, retryCa
             </button>
           </li>
         ))}
-      </ul> : <p className="contact-note">{radioKey ? (entries.length ? 'No contacts match.' : 'No saved contacts.') :
-        (radioContext ? 'Select a saved radio to browse its contacts.' : 'Connect a radio to sync its contacts.')}</p>}
+      </ul> : <p className="contact-note">{radioKey ? (entries.length ? 'No contacts match.' : 'No saved contacts.')
+        : 'Connect a radio or select a cached radio from the header.'}</p>}
       <footer className="contact-directory-footer"><a href="#discovery">Browse discovered adverts</a></footer>
     </aside>
 
@@ -498,7 +486,6 @@ function ContactDetails({
   const shareLink = contactShareLink(contact.name, contact.publicKey, contact.details?.type)
   const lastHeard = contact.details?.lastAdvertisedAt
   const [renaming, setRenaming] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
   const menuTrigger = useRef<HTMLButtonElement>(null)
   return (
     <section className="contact-details" aria-labelledby="contact-detail-heading">
@@ -548,19 +535,11 @@ function ContactDetails({
           <dt>Route</dt><dd>{contactRoute(contact.details)}</dd>
           {contact.latestMessage !== null && <><dt>Latest message</dt><dd>{dates.format(contact.latestMessage)}</dd></>}
           {position && location && <><dt>Distance</dt><dd>{(distanceBetween(location, position) / 1_000).toFixed(1)} km from my location</dd></>}
+          <dt>Public key</dt><dd><code>{contact.publicKey}</code></dd>
+          <dt>Last advert</dt><dd>{lastHeard ? dates.format(lastHeard * 1_000) : 'Never heard'}</dd>
+          <dt>Position</dt><dd>{position ? `${position.lat.toFixed(5)}, ${position.lon.toFixed(5)}` : 'Unavailable'}</dd>
         </dl>
-        <details className="contact-disclosure">
-          <summary>Contact information</summary>
-          <dl>
-            <dt>Public key</dt><dd><code>{contact.publicKey}</code></dd>
-            <dt>Last advert</dt><dd>{lastHeard ? dates.format(lastHeard * 1_000) : 'Never heard'}</dd>
-            <dt>Position</dt><dd>{position ? `${position.lat.toFixed(5)}, ${position.lon.toFixed(5)}` : 'Unavailable'}</dd>
-          </dl>
-        </details>
-        <details className="contact-disclosure" onToggle={(event) => setToolsOpen(event.currentTarget.open)}>
-          <summary>Radio tools</summary>
-          {toolsOpen && radioControls}
-        </details>
+        {radioControls}
       </div>
     </section>
   )

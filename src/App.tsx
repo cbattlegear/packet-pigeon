@@ -24,8 +24,8 @@ import { useScreenWakeLock } from './preferences/use-screen-wake-lock.ts'
 import { ImportShare, ShareCode } from './sharing/ShareDialogs.tsx'
 import { formatCompanionSetup } from './sharing/setupLink.ts'
 import { RxInspector } from './diagnostics/RxInspector.tsx'
-import { openRadioStorage, radioKeyFromPublicKey } from './storage/index.ts'
-import type { RadioKey } from './storage/index.ts'
+import { cachedRadioLabel, openRadioStorage, radioKeyFromPublicKey } from './storage/index.ts'
+import type { CachedRadio, RadioKey } from './storage/index.ts'
 import { conversations, unreadReceipts } from './chats/model.ts'
 import { messageAlert, pageFocused, playChime } from './chats/notification.ts'
 import { TraceWorkspace } from './paths/TraceWorkspace.tsx'
@@ -55,11 +55,12 @@ function applyStartupRetention() {
 
 function sectionFromHash(): Section {
   const hash = window.location.hash.slice(1).toLowerCase()
+  if (hash === 'tools') return 'Map'
   return sections.find((section) => section.toLowerCase() === hash) ?? 'Chats'
 }
 
-function isMapSection(section: Section): section is 'Map' | 'Tools' {
-  return section === 'Map' || section === 'Tools'
+function isMapSection(section: Section): section is 'Map' {
+  return section === 'Map'
 }
 
 type StateMessageProps =
@@ -105,6 +106,11 @@ function App() {
   const [retention, setRetention] = useState<{ checking: boolean; removed: number; error: string | null }>({
     checking: true, removed: 0, error: null,
   })
+  const [retentionDismissed, setRetentionDismissed] = useState(false)
+  const [cachedRadios, setCachedRadios] = useState<CachedRadio[]>([])
+  const [offlineChoice, setOfflineChoice] = useState<RadioKey | '' | null>(null)
+  const [cacheRevision, setCacheRevision] = useState(0)
+  const [initialTerrain] = useState(() => window.location.hash.slice(1).toLowerCase() === 'tools')
   const [{ activeSection, hasOpenedChats, hasOpenedMap, hasOpenedContacts, hasOpenedDiscovery, hasOpenedDiagnostics }, setNavigation] = useState(() => {
     const activeSection = sectionFromHash()
     return {
@@ -151,9 +157,10 @@ function App() {
     if (focusNotifications.current && activeSection === 'Settings') revealNotifications()
   }, [activeSection])
   const discoveryConnected = snapshot.phase === 'syncing' || snapshot.phase === 'ready'
-  const discovery = useRadioDiscoveries(snapshot.device?.publicKey, discoveryConnected,
+  const lastSessionKey = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
+  const offlineRadioKey: RadioKey | null = offlineChoice === null ? lastSessionKey : offlineChoice || null
+  const discovery = useRadioDiscoveries(snapshot.device?.publicKey, discoveryConnected, offlineRadioKey,
     hasOpenedChats || hasOpenedDiscovery || hasOpenedMap || hasOpenedDiagnostics || hasOpenedContacts, cacheStatus.saving)
-  const selectDiscoveryRadio = discovery.selectRadio
   const clearRadioNavigation = useCallback(() => setRadioNavigation(null), [])
   const navigateRadioAlert = useCallback((key: RadioKey, section: 'Chats' | 'Discovery' | 'Contacts' | 'Channels', id?: string) => {
     const current = session.getSnapshot()
@@ -165,13 +172,13 @@ function App() {
     }
     setNotificationError('')
     const sequence = ++navigationSequence.current
+    setOfflineChoice(key)
     if (section === 'Chats' && id) setNavigationRequest({ key, id, sequence })
-    if (section === 'Discovery') selectDiscoveryRadio(key)
     if (section === 'Contacts' || section === 'Channels') setRadioNavigation({ key, section, sequence })
     window.location.hash = section.toLowerCase()
     window.focus()
     return true
-  }, [selectDiscoveryRadio])
+  }, [])
   const radioContacts = useMemo(() => snapshot.contacts.map(storedContact), [snapshot.contacts])
   const savedContactKeys = useMemo(() => new Set(radioContacts.map(({ publicKey }) => publicKey.toLowerCase())), [radioContacts])
   const adverts = useMemo(() => discoveryEntries(discovery.data,
@@ -387,6 +394,25 @@ function App() {
   }, [snapshot.device?.publicKey])
 
   useEffect(() => {
+    let active = true
+    async function loadRadios() {
+      try {
+        const storage = await openRadioStorage()
+        try {
+          const saved = await storage.listRadios()
+          if (active) setCachedRadios(saved)
+        } finally {
+          storage.close()
+        }
+      } catch {
+        // Individual panels surface storage read errors when opened.
+      }
+    }
+    void loadRadios()
+    return () => { active = false }
+  }, [activeSection, snapshot.phase, cacheStatus.saving, messageStatus.syncing, cacheRevision])
+
+  useEffect(() => {
     let listening = false
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault()
@@ -427,6 +453,10 @@ function App() {
 
   if (retention.checking) return <div role="status">Applying channel retention…</div>
 
+  const selectedOfflineRadio = offlineChoice
+    ? cachedRadios.find(({ key }) => key === offlineChoice)
+    : undefined
+
   return (
     <div className={`app-shell${chatView ? ' app-shell--chats' : activeSection === 'Contacts' ? ' app-shell--contacts' : ''}`}>
       <a
@@ -451,7 +481,9 @@ function App() {
         section={activeSection} connection={connection} connected={snapshot.phase === 'ready'}
         onSelectSection={() => setDisplayPath(null)}
         deviceLabel={canDisconnect && snapshot.device && snapshot.transport
-          ? `${snapshot.device.name || 'Radio'} · ${transportName(snapshot.transport)}` : canDisconnect ? connection : 'Connect radio'}
+          ? `${snapshot.device.name || 'Radio'} · ${transportName(snapshot.transport)}`
+          : canDisconnect ? connection
+            : selectedOfflineRadio ? `${cachedRadioLabel(selectedOfflineRadio)} · Offline` : 'Connect radio'}
         controls={<>
           <button type="button" disabled={controlsDisabled || (!canDisconnect && !usbSupport.supported)}
             onClick={() => void (canDisconnect ? session.disconnect() : session.connect())}>
@@ -461,6 +493,23 @@ function App() {
             onClick={() => void session.connectBluetooth()}>Connect Bluetooth</button>}
           {!canDisconnect && lanAvailable && <button type="button" disabled={controlsDisabled}
             onClick={() => void session.connectLan()}>Connect local network</button>}
+          {(snapshot.phase === 'ready' || messageStatus.pending) && <button type="button"
+            disabled={messageStatus.syncing || (snapshot.phase !== 'ready' && !messageStatus.pending)}
+            onClick={() => void messageSync.sync()}>
+            {messageStatus.syncing ? 'Syncing messages…' : messageStatus.pending
+              ? snapshot.phase === 'ready' ? 'Retry saving and sync' : 'Retry saving' : 'Sync messages'}
+          </button>}
+          {!canDisconnect && cachedRadios.length > 0 && <label>Cached radio
+            <select value={offlineRadioKey ?? ''} onChange={(event) => {
+              const key = cachedRadios.find(({ key }) => key === event.currentTarget.value)?.key
+              setOfflineChoice(key ?? '')
+              const menu = event.currentTarget.closest('details')
+              if (menu) menu.open = false
+            }}>
+              <option value="">Select a saved radio</option>
+              {cachedRadios.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
+            </select>
+          </label>}
           {!canDisconnect && !usbSupport.supported && <p role="status">{usbSupport.error.message}</p>}
           {!canDisconnect && !bluetoothSupport.supported && <p role="status">{bluetoothSupport.error.message}</p>}
         </>} />
@@ -476,12 +525,15 @@ function App() {
             }}>Enable alerts</button>
             <button type="button" onClick={() => settings.update('alertPromptDismissed', true)}>Not now</button>
           </aside>}
-        {(snapshot.error || retention.error || retention.removed > 0
+        {(snapshot.error || retention.error || (retention.removed > 0 && !retentionDismissed)
           || cacheStatus.error || messageStatus.error || messageStatus.saveFailed || directStatus.error
           || directStatus.cacheLoad.state === 'error' || notificationError) && (
           <div className="notices">
             {retention.error && <p role="alert">Channel retention could not finish: {retention.error} Check the radio cache and channel settings, then reload to retry.</p>}
-            {retention.removed > 0 && <p role="status">Channel retention removed {retention.removed} cached message{retention.removed === 1 ? '' : 's'}.</p>}
+            {retention.removed > 0 && !retentionDismissed && <div className="notice-dismissible" role="status">
+              <p>Channel retention removed {retention.removed} cached message{retention.removed === 1 ? '' : 's'}.</p>
+              <button type="button" onClick={() => setRetentionDismissed(true)}>Dismiss</button>
+            </div>}
             {snapshot.error && <p role="alert">{snapshot.error.message}</p>}
             {messageStatus.error && <p role="alert">Message sync: {messageStatus.error}</p>}
             {notificationError && <p role="alert">{notificationError}</p>}
@@ -521,7 +573,7 @@ function App() {
           </div>
         )}
         <div className="chat-slot" hidden={activeSection !== 'Chats'}>
-          <ChatPanel snapshot={snapshot} messageSync={messageSync} messageStatus={messageStatus} nodeSession={session}
+          <ChatPanel snapshot={snapshot} offlineRadioKey={offlineRadioKey} messageSync={messageSync} messageStatus={messageStatus} nodeSession={session}
             direct={directMessages} status={directStatus} cacheSaving={cacheStatus.saving}
             active={activeSection === 'Chats'} preferences={settings.preferences} locale={settings.locale}
             mapPosition={sharePosition}
@@ -566,12 +618,13 @@ function App() {
             <Suspense fallback={null}>
               <DeviceSettingsPanel snapshot={snapshot} session={session}
                 radioBusy={messageStatus.syncing || directStatus.activeId !== null} />
-              <BackupPanel snapshot={snapshot} session={session} syncMessages={messageSync.syncForMaintenance}
+              <BackupPanel snapshot={snapshot} offlineRadioKey={offlineRadioKey} session={session} syncMessages={messageSync.syncForMaintenance}
                 radioBusy={messageStatus.syncing || directStatus.activeId !== null}
                 canPurge={!cacheStatus.saving && cacheStatus.pending === 0 && directStatus.pending === 0 && !messageStatus.pending}
                 onCacheChanged={(key, purged) => {
                   if (purged) directMessages.forgetSessionDrafts(key)
                   if (directMessages.getSnapshot().key === key) void directMessages.load(key)
+                  setCacheRevision((value) => value + 1)
                   discovery.refresh()
                 }} />
             </Suspense>
@@ -601,7 +654,7 @@ function App() {
         {activeSection === 'Channels' && (
           <div className="section-pane channels-section">
             <div className="pane-heading"><h1>Channels</h1></div>
-            <ChannelsPanel snapshot={snapshot} session={session} cache={cache} cacheSaving={cacheStatus.saving} messageSyncing={messageStatus.syncing}
+            <ChannelsPanel snapshot={snapshot} offlineRadioKey={offlineRadioKey} session={session} cache={cache} cacheSaving={cacheStatus.saving} messageSyncing={messageStatus.syncing}
               conversation={{
                 snapshot, messageSync, messageStatus, direct: directMessages, status: directStatus,
                 cacheSaving: cacheStatus.saving, nodeSession: session, preferences: settings.preferences,
@@ -619,7 +672,7 @@ function App() {
         )}
         {hasOpenedContacts && (
           <div className="contacts-slot" hidden={activeSection !== 'Contacts'}>
-            <ContactsPanel onMessage={(key, contactKey) => navigateRadioAlert(key, 'Chats', 'direct:' + contactKey.toLowerCase())} snapshot={snapshot} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
+            <ContactsPanel onMessage={(key, contactKey) => navigateRadioAlert(key, 'Chats', 'direct:' + contactKey.toLowerCase())} snapshot={snapshot} offlineRadioKey={offlineRadioKey} session={session} messageSync={messageSync} cacheSaving={cacheStatus.saving}
               active={activeSection === 'Contacts'} messageStatus={directStatus}
               radioNavigation={radioNavigation?.section === 'Contacts' ? radioNavigation : null} onRadioNavigationHandled={clearRadioNavigation}
               messageSyncing={messageStatus.syncing} messageSending={directStatus.activeId !== null}
@@ -632,8 +685,8 @@ function App() {
                 setSetupError('')
                 setDisplayPath(null)
                 setContactFocus({ position: { ...position }, terrain })
-                activateSection(terrain ? 'Tools' : 'Map')
-                window.location.hash = terrain ? 'tools' : 'map'
+                activateSection('Map')
+                window.location.hash = 'map'
               }} />
           </div>
         )}
@@ -661,10 +714,10 @@ function App() {
           <div hidden={!mapVisible}>
             <div className="section-pane">
               <div className="pane-heading">
-                <h1>{activeSection === 'Tools' ? 'Terrain & coverage' : 'Map'}</h1>
+                <h1>Map</h1>
               </div>
               <Suspense fallback={<StateMessage kind="loading" title="Loading map" description="Opening the map and terrain tools." />}>
-                <MapWorkspace radioNodes={radioNodes} showTerrain={activeSection === 'Tools'}
+                <MapWorkspace radioNodes={radioNodes} initialTerrain={initialTerrain}
                   mapData={mapData} setMapData={setMapData}
                   savedContactKeys={savedContactKeys}
                   onOpenContact={(contactKey) => {

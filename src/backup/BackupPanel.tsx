@@ -58,8 +58,9 @@ function toggle(set: ReadonlySet<BackupSection>, section: BackupSection) {
   return next
 }
 
-export default function BackupPanel({ snapshot, session, syncMessages, radioBusy, canPurge, onCacheChanged }: {
+export default function BackupPanel({ snapshot, offlineRadioKey, session, syncMessages, radioBusy, canPurge, onCacheChanged }: {
   snapshot: CompanionSnapshot
+  offlineRadioKey: RadioKey | null
   session: BackupSession
   syncMessages: SyncMaintenanceMessages
   radioBusy: boolean
@@ -67,7 +68,6 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
   onCacheChanged: (key: RadioKey, purged?: boolean) => void
 }) {
   const [keys, setKeys] = useState<CachedRadio[]>([])
-  const [choice, setChoice] = useState<RadioKey | '' | null>(null)
   const [revision, setRevision] = useState(0)
   const [exportSelection, setExportSelection] = useState(defaultExport)
   const [importSelection, setImportSelection] = useState(() => new Set<BackupSection>())
@@ -82,8 +82,7 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
   const operation = useRef<AbortController | null>(null)
   const fileVersion = useRef(0)
   const liveKey = snapshot.phase === 'ready' && snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
-  const lastKey = snapshot.device ? radioKeyFromPublicKey(snapshot.device.publicKey) : null
-  const key = liveKey ?? (choice === null ? lastKey : choice || null)
+  const key = liveKey ?? offlineRadioKey
   const selectedRadio = keys.find((radio) => radio.key === key)
   const selectedLabel = liveKey ? snapshot.device?.name || liveKey.slice(0, 12)
     : selectedRadio ? cachedRadioLabel(selectedRadio) : key?.slice(0, 12) ?? ''
@@ -241,16 +240,9 @@ export default function BackupPanel({ snapshot, session, syncMessages, radioBusy
 
   return <section className="preferences backup-panel" aria-label="Backup and recovery">
     <h2>Backup and recovery</h2>
-    {liveKey ? <p>Connected radio {selectedLabel} · {liveKey.slice(0, 12)}</p> : (
-      <label className="backup-radio">Backup cache radio<select value={key ?? ''} disabled={busy} onChange={(event) => {
-        const value = event.currentTarget.value
-        setChoice(keys.find(({ key }) => key === value)?.key ?? '')
-      }}>
-        <option value="">Select a saved radio</option>
-        {lastKey && !keys.some((radio) => radio.key === lastKey) && <option value={lastKey}>{cachedRadioLabel({ key: lastKey, name: snapshot.device?.name })}</option>}
-        {keys.map((radio) => <option key={radio.key} value={radio.key}>{cachedRadioLabel(radio)}</option>)}
-      </select></label>
-    )}
+    {liveKey ? <p>Connected radio {selectedLabel} · {liveKey.slice(0, 12)}</p>
+      : key ? <p>Cached radio {selectedLabel} · {key.slice(0, 12)}</p>
+        : <p>Connect a radio or select a cached radio from the header.</p>}
     <details>
       <summary>Export configuration</summary>
       <fieldset disabled={disabled}>

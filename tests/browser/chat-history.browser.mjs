@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
-import { openWorkspaceMenu } from './workspace-menu.mjs'
+import { openWorkspaceMenu, selectCachedRadio } from './workspace-menu.mjs'
 
 let server
 let browser
@@ -28,7 +28,7 @@ test('cached chat navigation, search, unread markers, scrolling and keyboard dra
   const alpha = '01'.repeat(32)
   const bravo = '02'.repeat(32)
   await page.goto(`${url}#settings`)
-  await page.getByLabel('Open conversations at the oldest unread message').check()
+  await page.evaluate(() => localStorage.setItem('packet-pigeon:app-preferences', JSON.stringify({ oldestUnread: true })))
   await page.evaluate(async ({ radio, alpha, bravo }) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -49,10 +49,9 @@ test('cached chat navigation, search, unread markers, scrolling and keyboard dra
   }, { radio, alpha, bravo })
   await page.reload()
   await page.getByRole('link', { name: 'Contacts' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('button', { name: /Alpha.*1 unread/ }).waitFor()
   await page.getByRole('link', { name: 'Chats' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
   await page.getByRole('region', { name: 'Conversation with Alpha' }).waitFor()
   await page.waitForFunction(async (radio) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
@@ -129,7 +128,7 @@ test('closing during the draft debounce warns and lets the draft save before rel
   const conversationId = `direct:${contact}`
   const text = 'Keep this draft'
   await page.goto(`${url}#settings`)
-  await page.getByLabel('Save draft edits between visits').check()
+  await page.evaluate(() => localStorage.setItem('packet-pigeon:app-preferences', JSON.stringify({ saveDrafts: true })))
   await page.evaluate(async ({ radio, contact }) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -144,7 +143,7 @@ test('closing during the draft debounce warns and lets the draft save before rel
   }, { radio, contact })
   await page.reload()
   await page.getByRole('link', { name: 'Chats' }).click()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByLabel('New chat').selectOption(conversationId)
   const draft = page.getByRole('region', { name: 'Conversation with Friend' }).getByLabel('Message', { exact: true })
 
@@ -162,7 +161,7 @@ test('closing during the draft debounce warns and lets the draft save before rel
   await page.clock.resume()
   await page.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByLabel('New chat').selectOption(conversationId)
   assert.equal(await draft.inputValue(), text)
 })
@@ -176,7 +175,7 @@ test('session-only drafts remain accessible after their contact and channel are 
   const otherRadio = 'cd'.repeat(32)
   const contact = '01'.repeat(32)
   await page.goto(`${url}#settings`)
-  await page.getByLabel('Save draft edits between visits').uncheck()
+  await page.evaluate(() => localStorage.setItem('packet-pigeon:app-preferences', JSON.stringify({ saveDrafts: false })))
   await page.evaluate(async ({ radio, otherRadio, contact }) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -191,8 +190,7 @@ test('session-only drafts remain accessible after their contact and channel are 
   }, { radio, otherRadio, contact })
   await page.reload()
   await page.getByRole('link', { name: 'Chats' }).click()
-  const radios = page.getByRole('combobox', { name: 'Cached radio' })
-  await radios.selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByLabel('New chat').selectOption(`direct:${contact}`)
   await page.getByRole('region', { name: 'Conversation with Friend' }).getByLabel('Message', { exact: true })
     .fill('Unsent private draft')
@@ -205,12 +203,12 @@ test('session-only drafts remain accessible after their contact and channel are 
     try { await storage.update(radioKeyFromPublicKey(radio), { contacts: [], channels: [] }) }
     finally { storage.close() }
   }, radio)
-  await radios.selectOption(otherRadio)
+  await selectCachedRadio(page, otherRadio)
   const other = page.getByRole('region', { name: 'Conversation with Other radio' })
   await other.waitFor()
   assert.equal(await other.getByLabel('Message', { exact: true }).inputValue(), '')
   await other.getByLabel('Message', { exact: true }).fill('Another radio draft')
-  await radios.selectOption(radio)
+  await selectCachedRadio(page, radio)
   const removedChannel = page.getByRole('region', { name: 'Conversation with Channel 3' })
   await removedChannel.waitFor()
   assert.equal(await removedChannel.getByLabel('Message', { exact: true }).inputValue(), 'Unsent channel draft')
@@ -222,10 +220,10 @@ test('session-only drafts remain accessible after their contact and channel are 
   await page.getByRole('button', { name: /Channel 3/ }).click()
   await removedChannel.getByLabel('Message', { exact: true }).clear()
   await page.getByRole('button', { name: /Channel 3/ }).waitFor({ state: 'detached' })
-  await radios.selectOption(otherRadio)
+  await selectCachedRadio(page, otherRadio)
   await other.waitFor()
   assert.equal(await other.getByLabel('Message', { exact: true }).inputValue(), 'Another radio draft')
-  await radios.selectOption(radio)
+  await selectCachedRadio(page, radio)
   await removedContact.waitFor()
   assert.equal(await removedContact.getByLabel('Message', { exact: true }).inputValue(), 'Unsent private draft')
   const drafts = await page.evaluate(async ({ radio, otherRadio }) => {
@@ -240,7 +238,7 @@ test('session-only drafts remain accessible after their contact and channel are 
   }, { radio, otherRadio })
   assert.deepEqual(drafts, [[], []])
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('heading', { name: 'No conversations' }).waitFor()
 })
 
@@ -252,7 +250,7 @@ test('searches across the selected radio and focuses the exact cached message', 
   const radio = 'ab'.repeat(32)
   const otherRadio = 'cd'.repeat(32)
   await page.goto(`${url}#settings`)
-  await page.getByLabel('Focus the composer when opening a conversation').check()
+  await page.evaluate(() => localStorage.setItem('packet-pigeon:app-preferences', JSON.stringify({ composerAutofocus: true })))
   await page.evaluate(async ({ radio, otherRadio }) => {
     const { openRadioStorage, radioKeyFromPublicKey } = await import('/src/storage/index.ts')
     const storage = await openRadioStorage()
@@ -288,8 +286,7 @@ test('searches across the selected radio and focuses the exact cached message', 
   }, { radio, otherRadio })
   await page.reload()
   await page.getByRole('link', { name: 'Chats' }).click()
-  const radios = page.getByRole('combobox', { name: 'Cached radio' })
-  await radios.selectOption(radio)
+  await selectCachedRadio(page, radio)
   const pigeon = page.getByRole('region', { name: 'Conversation with Pigeon' })
   const draft = pigeon.getByLabel('Message', { exact: true })
   await draft.fill('Keep this draft')
@@ -333,7 +330,7 @@ test('searches across the selected radio and focuses the exact cached message', 
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
 
   await page.getByRole('button', { name: 'Show chats' }).click()
-  await radios.selectOption(otherRadio)
+  await selectCachedRadio(page, otherRadio)
   await page.getByText('Search all chats', { exact: true }).click()
   assert.equal(await allChats.inputValue(), '')
   await allChats.fill('orchard')
@@ -363,7 +360,7 @@ test('channel message context actions work offline alongside visible keyboard co
     } finally { storage.close() }
   }, radio)
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const first = page.locator('[data-receipt-id="one"]')
   const second = page.locator('[data-receipt-id="two"]')
   await first.waitFor()
@@ -484,7 +481,7 @@ test('inline images preserve links, failures and message actions without rerende
       } finally { storage.close() }
     }, { radio, contact, gif, wide, broken, article })
     await page.reload()
-    await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+    await selectCachedRadio(page, radio)
     const dm = page.locator('[data-receipt-id="gif"]')
     await dm.getByRole('img').scrollIntoViewIfNeeded()
     await page.waitForFunction(() => document.querySelector('[data-receipt-id="gif"] img')?.naturalWidth === 1)
@@ -597,7 +594,7 @@ test('extensionless images load on request without probing ordinary links', asyn
     } finally { storage.close() }
   }, { radio, contact, image, gif, article })
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   const dm = page.locator('[data-receipt-id="direct-image"]')
   const loadImage = dm.getByRole('button', { name: `Load image from ${image}` })
   await loadImage.waitFor()
@@ -656,7 +653,7 @@ test('a failed cached chat load offers retry instead of an indefinite loading st
       return original.apply(this, args)
     }
   })
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('heading', { name: 'Could not load cached chats' }).waitFor()
   assert.equal(await page.getByText('Loading cached chats').count(), 0)
   await page.getByRole('region', { name: 'Conversation' }).getByText('Could not read the cached radio data.').waitFor()
@@ -764,7 +761,7 @@ test('repeater CLI replies stay out of Chats and Contacts recent-message order w
     } finally { storage.close() }
   }, { radio, alpha, repeater, room, unsavedRepeater })
   await page.reload()
-  await page.getByRole('combobox', { name: 'Cached radio' }).selectOption(radio)
+  await selectCachedRadio(page, radio)
   await page.getByRole('region', { name: 'Conversation with Alpha' }).waitFor()
   const nav = page.getByRole('navigation', { name: 'Conversations', exact: true })
   assert.equal(await nav.getByRole('button', { name: /BTG Roof/ }).count(), 0)

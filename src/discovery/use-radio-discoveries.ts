@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { openRadioStorage, radioKeyFromPublicKey } from '../storage/index.ts'
-import type { CachedRadio, RadioData, RadioKey, RadioUpdate } from '../storage/index.ts'
+import type { RadioData, RadioKey, RadioUpdate } from '../storage/index.ts'
 
-type View = { key: RadioKey | null; keys: CachedRadio[]; data: RadioData | null; error: string }
-const initial: View = { key: null, keys: [], data: null, error: '' }
+type View = { key: RadioKey | null; data: RadioData | null; error: string }
+const initial: View = { key: null, data: null, error: '' }
 
-export function useRadioDiscoveries(sessionKey: string | undefined, connected: boolean, enabled: boolean, cacheSaving: boolean) {
-  const [choice, setChoice] = useState<RadioKey | '' | null>(null)
+export function useRadioDiscoveries(
+  sessionKey: string | undefined,
+  connected: boolean,
+  offlineKey: RadioKey | null,
+  enabled: boolean,
+  cacheSaving: boolean,
+) {
   const [view, setView] = useState<View>(initial)
   const [revision, setRevision] = useState(0)
   const lastKey = sessionKey ? radioKeyFromPublicKey(sessionKey) : null
-  const key = connected ? lastKey : choice === null ? lastKey : choice || null
-  const selectRadio = useCallback((key: RadioKey) => setChoice(key), [])
+  const key = connected ? lastKey : offlineKey
 
   useEffect(() => {
     if (!enabled) return
@@ -20,8 +24,8 @@ export function useRadioDiscoveries(sessionKey: string | undefined, connected: b
       try {
         const store = await openRadioStorage()
         try {
-          const [keys, data] = await Promise.all([store.listRadios(), key ? store.read(key) : null])
-          if (current) setView({ key, keys, data, error: '' })
+          const data = key ? await store.read(key) : null
+          if (current) setView({ key, data, error: '' })
         } finally {
           store.close()
         }
@@ -50,8 +54,7 @@ export function useRadioDiscoveries(sessionKey: string | undefined, connected: b
   }
 
   return {
-    key, keys: view.keys, data: view.key === key ? view.data : null, error: view.error,
-    choose: (value: string) => setChoice(view.keys.find(({ key }) => key === value)?.key ?? ''),
-    update, refresh, selectRadio,
+    key, data: view.key === key ? view.data : null, error: view.error,
+    update, refresh,
   }
 }
